@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Nil means the clipboard.
     private var pending: (text: String, source: Source)?
     private var window: ReaderWindow?
+    /// The display the window covers. It stays the same when displays change, so the window
+    /// returns to it after it has been gone.
+    private var displayID: CGDirectDisplayID?
     private var pane: ReadingPane?
     /// The body font at the current zoom.
     private var font: NSFont?
@@ -64,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.setFrame(screen.frame, display: true)
         window.present()
         self.window = window
+        displayID = screen.displayID
         font = Typography.bodyFont(name: options.fontName, size: Typography.defaultSize)
         sizes = Typography.sizes(forWidth: screen.frame.width)
         show(document.text, source: document.source)
@@ -126,6 +130,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidResignActive(_ notification: Notification) {
         window?.level = .normal
+    }
+
+    /// Covers the window's display again after displays change: a display was connected or
+    /// removed, or changed resolution, arrangement or which one is main. AppKit leaves the
+    /// window's frame as it was, which no longer matches the display after a change of
+    /// resolution, and lands part on one display and part on another, or on none, when the
+    /// arrangement or the main display changes (closing a laptop's lid makes the external
+    /// display main). While the window's display is gone, the window covers the main
+    /// display. A window in its own full-screen Space is left to AppKit, which keeps that
+    /// Space on its display.
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        guard let window, !window.styleMask.contains(.fullScreen),
+            // The first screen is the main display; `NSScreen.main` is whichever has
+            // keyboard focus.
+            let screen = NSScreen.screens.first(where: { $0.displayID == displayID })
+                ?? NSScreen.screens.first
+        else { return }
+        if ProcessInfo.processInfo.environment["ZENREAD_DEBUG"] != nil {
+            warn("screens changed: screen \(screen.frame) window \(window.frame)")
+        }
+        guard window.frame != screen.frame else { return }
+        window.setFrame(screen.frame, display: true)
+        // The largest size is the one whose column fits this display; zooming by nothing
+        // brings the text within the new range.
+        sizes = Typography.sizes(forWidth: screen.frame.width)
+        zoom(by: 0)
     }
 
     /// Returns true when the event was consumed.

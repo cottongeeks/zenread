@@ -96,6 +96,16 @@ usual. If that display shows a full-screen app, the reader opens in a
 full-screen Space of its own instead, because macOS does not let a normal
 window sit over another app's full-screen Space.
 
+The window stays on the display it opened on. When displays change (a new
+resolution, a new arrangement, another main display as when a laptop's lid
+closes, or a display connected or removed), AppKit leaves the window's frame as
+it was. That frame no longer matches the display, and after a change of main
+display it lands part on one display and part on another. So
+`applicationDidChangeScreenParameters` in `AppDelegate.swift` covers the
+window's display again, found by its display ID, or the main display while
+that one is gone, and the zoom range follows the display's width. A
+full-screen Space is left to AppKit.
+
 ## App icon
 
 `App/AppIcon.icon` is an Icon Composer icon. macOS 26 and later draw its layers

@@ -11,8 +11,7 @@ enum SpaceMode {
     @MainActor
     static func forScreen(_ screen: NSScreen) -> SpaceMode {
         guard
-            let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
-                as? CGDirectDisplayID,
+            let displayID = screen.displayID,
             let windows = CGWindowListCopyWindowInfo(
                 [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]]
@@ -28,6 +27,15 @@ enum SpaceMode {
             return rect == displayBounds
         }
         return covered ? .ownFullScreenSpace : .coverCurrentSpace
+    }
+}
+
+extension NSScreen {
+    /// The display this screen shows, which stays the same while the arrangement, the
+    /// resolution or the main display changes, and for most monitors across sleep and
+    /// reconnects too.
+    var displayID: CGDirectDisplayID? {
+        deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
     }
 }
 
