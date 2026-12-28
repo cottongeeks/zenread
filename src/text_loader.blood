@@ -1,0 +1,71 @@
+namespace zenread
+
+/// Why the text to display could not be read.
+pub enum LoadError {
+    Unreadable { path: str, reason: str }
+    Undecodable(str)
+    EmptyClipboard
+}
+
+pub fn LoadError.message(e: LoadError) -> str {
+    match e {
+        .Unreadable { path, reason } => "cannot read $path: $reason"
+        .Undecodable(name) => "cannot decode $name as text"
+        .EmptyClipboard => "the clipboard holds no text"
+    }
+}
+
+/// `NSPasteboardTypeString`.
+priv const PASTEBOARD_STRING: str = "public.utf8-plain-text"
+
+/// Reads the text to display from a file, standard input or the clipboard, detecting the
+/// encoding of file and stdin bytes where it can.
+pub fn load(source: Source) -> str needs { Cocoa, std.sys.Fs, std.sys.Stdio } fails { LoadError } {
+    match source {
+        .File(path) => {
+            let bytes: Vec<u8> = try {
+                std.sys.Fs.read(path)?
+            } catch {
+                // The POSIX reason ("No such file or directory"), as other command-line
+                // tools report it.
+                std.sys.IoError { kind, .. } => fail LoadError.Unreadable { path: path.clone(), reason: kind.message() }
+            }
+            decode(bytes, path)?
+        }
+        .StandardInput => {
+            let bytes = try {
+                std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+            } catch {
+                std.sys.IoError { kind, .. } => fail LoadError.Unreadable { path: "standard input", reason: kind.message() }
+            }
+            decode(bytes.view_of(), "standard input")?
+        }
+        .Clipboard => {
+            // Text flavours only: a copied file or image has no string and is reported as
+            // empty.
+            let pasteboard = Cocoa.general_pasteboard(Cocoa.pasteboard_class())
+            let text = text_of(Cocoa.pasteboard_string(pasteboard, ns(PASTEBOARD_STRING)))
+            if text.is_empty() { fail LoadError.EmptyClipboard }
+            text
+        }
+    }
+}
+
+/// UTF-8 first (the overwhelmingly common case), then let Foundation sniff for BOMs and
+/// legacy encodings, then a lossy Latin-1 fallback so we always show *something* rather than
+/// failing on a stray byte.
+priv fn decode(bytes: [u8], name: str) -> str needs { Cocoa } fails { LoadError } {
+    let utf8 = try std.text.from_utf8_slice(bytes)
+    if utf8 is .Ok(s) { return s }
+    let data = Cocoa.data_with_bytes(Cocoa.data_class(), bytes)
+    let converted: Option<Obj> = .None
+    let lossy = false
+    let rc = Cocoa.string_encoding_for_data(Cocoa.string_class(), data, .None, mut converted, mut lossy)
+    if rc != 0 && converted is .Some(_) { return text_of(converted) }
+    let latin1 = Cocoa.init_string_data(Cocoa.alloc(Cocoa.string_class()), data, LATIN1)
+    if latin1 is .Some(s) {
+        let text = text_of(.Some(Cocoa.autorelease(s)))
+        return text
+    }
+    fail LoadError.Undecodable(name.clone())
+}

@@ -1,0 +1,707 @@
+namespace zenread
+
+/// What a run of Markdown source is, independent of how it looks.
+@derive(Copy, Eq, Show)
+pub enum MarkdownRole {
+    /// A whole heading of the given level: `#` markers, closing `#`s and a setext underline
+    /// included.
+    Heading(u64)
+    Emphasis
+    Strong
+    Strikethrough
+    /// A code span, backticks included.
+    InlineCode
+    /// A fenced or indented code block, fence lines included.
+    CodeBlock
+    /// A link, autolink or image, brackets and destination included.
+    Link
+    /// The destination between `](` and `)`.
+    LinkDestination
+    BlockQuote
+    /// A list item's bullet or number and the space after it (and a task box).
+    ListMarker
+    ThematicBreak
+    /// Syntax characters: # * _ ~ ` [ ]( ) < > ![ and fence lines.
+    Delimiter
+}
+
+/// One role over a range of the unchanged source.
+@derive(Copy, Eq, Show)
+pub struct MarkdownSpan {
+    pub role: MarkdownRole
+    /// UTF-16 offset into the source, as NSAttributedString expects.
+    pub location: u64
+    /// UTF-16 length.
+    pub length: u64
+}
+
+/// The spans of `source` in paint order: a node's role span precedes its children's spans,
+/// and its syntax spans (delimiters, list marker, link destination) follow them. Applied in
+/// sequence, later spans win where they overlap, so syntax always ends up dimmed. Blocks come
+/// from `md`'s GFM events, which carry exact source ranges; inlines from `inline_nodes`.
+pub fn markdown_spans(source: str) -> Vec<MarkdownSpan> {
+    let p = Painter.new(source)
+    let labels = reference_labels(source)
+    md.parse_events(source, .Gfm) { batch, mut _ =>
+        for i in 0..batch.events.len() {
+            let src = batch.sources[i]
+            p.settle_markers(src.start)
+            match batch.events[i] {
+                .Quote { count } => p.open_quotes(src.start, count)
+                .EndQuote { count } => p.close_quotes(src.start, count)
+                .Item { .. } => p.items.push(ItemFrame { start: src.start, marker_end: .None })
+                .EndItem => p.close_items(1)
+                .EndList { count, .. } => p.close_items(count)
+                .Heading { level, text } => {
+                    let whole = src
+                    p.paint(.Heading(level), whole.start, whole.end)
+                    p.inlines(batch, text, labels)
+                    let inner = if text.is_empty() { md.Span { start: whole.end, end: whole.end } } else { batch.source_span(text) }
+                    p.heading_syntax(whole.start, inner.start)
+                    p.heading_syntax(inner.end, whole.end)
+                }
+                .Para { text, .. } => p.inlines(batch, text, labels)
+                .Rule => p.paint(.ThematicBreak, src.start, src.end)
+                .Code { text, .. } => p.code_block(src, batch.source_span(text))
+                .Raw { .. } => {}
+                .Table { text, layout } => {
+                    let table: [u8] = text.slice(batch.text)
+                    for c in layout.start..layout.end {
+                        let cell = batch.columns[c].cell
+                        p.inlines(batch, md.Span { start: text.start + cell.start, end: text.start + cell.end }, labels)
+                    }
+                    let row_start = layout.body
+                    let cells: Vec<md.Span> = []
+                    while row_start < table.len() {
+                        let row_end = std.bytes.find_byte(table, row_start, table.len(), '\n')
+                        cells.clear()
+                        md.split_table_row(table[row_start..row_end], mut cells)
+                        for cell in cells {
+                            let base = text.start + row_start
+                            p.inlines(batch, md.Span { start: base + cell.start, end: base + cell.end }, labels)
+                        }
+                        row_start = row_end + 1
+                    }
+                }
+            }
+        }
+    }
+    p.close_items(p.items.len())
+    p.close_quotes(p.bytes.len(), p.quotes.len())
+    p.finish()
+}
+
+/// A painted byte range, before conversion to UTF-16.
+@derive(Copy)
+priv struct Painted {
+    priv role: MarkdownRole
+    priv start: u64
+    priv end: u64
+}
+
+/// An open block quote level: where it starts and the index of its role span, whose end is
+/// filled in when the quote closes.
+@derive(Copy)
+priv struct QuoteFrame {
+    priv start: u64
+    priv span: u64
+}
+
+/// An open list item: its marker runs from `start` to its first child, or to the end of its
+/// first line.
+@derive(Copy)
+priv struct ItemFrame {
+    priv start: u64
+    priv marker_end: Option<u64>
+}
+
+/// The paint list being built, with the source bytes, a line table and the open containers.
+priv struct Painter {
+    priv bytes: Vec<u8>
+    /// Byte offset of each line's first byte. Lines end at "\n", "\r\n" or a lone "\r".
+    priv line_starts: Vec<u64>
+    priv spans: Vec<Painted>
+    priv quotes: Vec<QuoteFrame>
+    priv items: Vec<ItemFrame>
+}
+
+priv fn Painter.new(source: str) -> Painter {
+    let bytes: Vec<u8> = std.bytes.of_str(source)
+    let starts: Vec<u64> = [0]
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == '\n' || (b == '\r' && (i + 1 == bytes.len() || bytes[i + 1] != '\n')) { starts.push(i + 1) }
+    }
+    Painter { bytes, line_starts: starts, spans: [], quotes: [], items: [] }
+}
+
+/// Index into `line_starts` of the line containing byte `o`. A terminator belongs to the line
+/// it ends.
+priv fn Painter.line_index(p: Painter, o: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = p.line_starts.len() - 1
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if p.line_starts[mid] <= o { lo = mid } else { hi = mid - 1 }
+    }
+    lo
+}
+
+/// End of the line containing byte `o`, terminator excluded.
+priv fn Painter.line_end(p: Painter, o: u64) -> u64 {
+    let i = p.line_index(o)
+    let next = if i + 1 < p.line_starts.len() { p.line_starts[i + 1] } else { p.bytes.len() }
+    p.trim_terminator(p.line_starts[i], next)
+}
+
+/// `end` moved back over one trailing "\n", "\r\n" or "\r" that starts at or after `start`.
+priv fn Painter.trim_terminator(p: Painter, start: u64, end: u64) -> u64 {
+    let hi = end
+    if hi > start && p.bytes[hi - 1] == '\n' { hi -= 1 }
+    if hi > start && p.bytes[hi - 1] == '\r' { hi -= 1 }
+    hi
+}
+
+/// Length of the run of bytes from `allowed` starting at `start`, stopping at `end`.
+priv fn Painter.run(p: Painter, start: u64, end: u64, allowed: str) -> u64 {
+    let set: [u8] = allowed
+    let i = start
+    while i < end && std.slice.any(set, { b => b == p.bytes[i] }) { i += 1 }
+    i - start
+}
+
+/// Paints `role` over `[start, end)`. Role spans lose one trailing line terminator;
+/// delimiter spans are split at line breaks so they never cross a line.
+priv fn Painter.paint(mut p: Painter, role: MarkdownRole, start: u64, end: u64) {
+    let hi = std.num.min(end, p.bytes.len())
+    if start >= hi { return }
+    if role != .Delimiter {
+        let trimmed = p.trim_terminator(start, hi)
+        if trimmed > start { p.spans.push(Painted { role, start, end: trimmed }) }
+        return
+    }
+    let piece = start
+    for i in start..hi {
+        let b = p.bytes[i]
+        if b == '\n' || b == '\r' {
+            if i > piece { p.spans.push(Painted { role, start: piece, end: i }) }
+            piece = i + 1
+        }
+    }
+    if hi > piece { p.spans.push(Painted { role, start: piece, end: hi }) }
+}
+
+/// Dims a heading's syntax (`# `, closing `#`s, a setext underline) between `start` and
+/// `end`, when that is all the range holds.
+priv fn Painter.heading_syntax(mut p: Painter, start: u64, end: u64) {
+    if start < end && p.run(start, end, "#=->\t\r\n ") == end - start { p.paint(.Delimiter, start, end) }
+}
+
+/// The first event after a list item opens ends its marker, if it has not ended already.
+priv fn Painter.settle_markers(mut p: Painter, at: u64) {
+    if p.items.is_empty() { return }
+    let top = p.items.len() - 1
+    if p.items[top].marker_end is .None {
+        let start = p.items[top].start
+        p.items[top].marker_end = .Some(std.num.max(start, std.num.min(at, p.line_end(start))))
+    }
+}
+
+/// Closes the innermost `count` list items, painting each marker after its contents.
+priv fn Painter.close_items(mut p: Painter, count: u64) {
+    for _ in 0..count {
+        let .Some(item) = (try p.items.pop()).ok() else { return }
+        let end = item.marker_end ?? p.line_end(item.start)
+        p.paint(.ListMarker, item.start, end)
+    }
+}
+
+/// Opens `count` nested quotes at `start`: the outermost there, each inner one at its own
+/// `>` marker on the first line. Their role spans are reserved now, so they precede their
+/// contents, and get their ends when the quotes close.
+priv fn Painter.open_quotes(mut p: Painter, start: u64, count: u64) {
+    let at = start
+    for level in 0..count {
+        if level > 0 {
+            // Skip this level's `>` and the space after it, and any indent before the next.
+            if at < p.bytes.len() && p.bytes[at] == '>' { at += 1 }
+            at += p.run(at, p.bytes.len(), " \t")
+        }
+        p.quotes.push(QuoteFrame { start: at, span: p.spans.len() })
+        p.spans.push(Painted { role: .BlockQuote, start: at, end: at })
+    }
+}
+
+/// Closes the innermost `count` quotes at `end`, then dims each line's markers: its leading
+/// run of spaces, tabs and `>`, up to the last `>`. Lazy lines have none.
+priv fn Painter.close_quotes(mut p: Painter, end: u64, count: u64) {
+    for _ in 0..count {
+        let .Some(q) = (try p.quotes.pop()).ok() else { return }
+        let hi = std.num.min(end, p.bytes.len())
+        if hi <= q.start { continue }
+        p.spans[q.span].end = p.trim_terminator(q.start, hi)
+        let line = p.line_index(q.start)
+        let start = q.start
+        while start < hi {
+            let prefix = p.run(start, hi, " \t>")
+            let last: Option<u64> = .None
+            for i in start..start + prefix {
+                if p.bytes[i] == '>' { last = .Some(i) }
+            }
+            if last is .Some(l) { p.paint(.Delimiter, start, l + 1) }
+            line += 1
+            if line >= p.line_starts.len() { break }
+            start = p.line_starts[line]
+        }
+    }
+}
+
+/// A fenced block: the block, then its opening fence line (info string included) and its
+/// closing fence line if it has one. An indented block is painted from its first code byte
+/// (`text`, mapped to the source).
+priv fn Painter.code_block(mut p: Painter, whole: md.Span, text: md.Span) {
+    if whole.start >= whole.end { return }
+    let opening_end = std.num.min(p.line_end(whole.start), whole.end)
+    let indent = p.run(whole.start, opening_end, " ")
+    let fence_start = whole.start + indent
+    let fence = p.run(fence_start, opening_end, "`~")
+    if indent > 3 || fence < 3 {
+        p.paint(.CodeBlock, text.start, text.end)
+        return
+    }
+    p.paint(.CodeBlock, whole.start, whole.end)
+    p.paint(.Delimiter, whole.start, opening_end)
+    let last = p.line_starts[p.line_index(whole.end - 1)]
+    if last <= whole.start { return }
+    let last_end = std.num.min(p.line_end(last), whole.end)
+    let after_prefix = last + p.run(last, last_end, " \t>")
+    let closing = p.run(after_prefix, last_end, if p.bytes[fence_start] == '`' { "`" } else { "~" })
+    let tail = after_prefix + closing
+    if closing >= fence && p.run(tail, last_end, " \t") == last_end - tail {
+        p.paint(.Delimiter, last, last_end)
+    }
+}
+
+/// Paints the inline spans of the normalized `text` of a paragraph, heading or table cell,
+/// mapping each range back to the source.
+priv fn Painter.inlines(mut p: Painter, batch: md.Batch, text: md.Span, labels: Set<str>) {
+    if text.is_empty() { return }
+    let nodes = inline_nodes(text.slice(batch.text), labels)
+    nodes.sort_by { a, b => if a.start != b.start { a.start.cmp(b.start) } else { b.end.cmp(a.end) } }
+    // Nodes nest, so a stack of the open ones paints each node's syntax after its children.
+    let open: Vec<InlineNode> = []
+    for node in move nodes {
+        while !open.is_empty() && open[open.len() - 1].end <= node.start {
+            let .Some(done) = (try open.pop()).ok() else { break }
+            p.inline_syntax(batch, text.start, done)
+        }
+        let whole = batch.source_span(md.Span { start: text.start + node.start, end: text.start + node.end })
+        p.paint(node.role, whole.start, whole.end)
+        open.push(node)
+    }
+    while (try open.pop()).ok() is .Some(done) {
+        p.inline_syntax(batch, text.start, done)
+    }
+}
+
+priv fn Painter.inline_syntax(mut p: Painter, batch: md.Batch, base: u64, node: InlineNode) {
+    for s in node.syntax {
+        let r = batch.source_span(md.Span { start: base + s.start, end: base + s.end })
+        p.paint(s.role, r.start, r.end)
+    }
+}
+
+/// The paint list in UTF-16 ranges, empty spans dropped.
+priv fn Painter.finish(p: Painter) -> Vec<MarkdownSpan> {
+    // UTF-16 units before each byte offset; a multi-byte scalar counts at its lead byte.
+    let units: Vec<u64> = Vec.with_capacity(p.bytes.len() + 1)
+    let n: u64 = 0
+    for b in p.bytes {
+        units.push(n)
+        if b >= 0xF0 { n += 2 } else if (b & 0xC0) != 0x80 { n += 1 }
+    }
+    units.push(n)
+    let out: Vec<MarkdownSpan> = []
+    for s in p.spans {
+        let start = std.num.min(s.start, p.bytes.len())
+        let end = std.num.min(s.end, p.bytes.len())
+        if end <= start { continue }
+        out.push(MarkdownSpan { role: s.role, location: units[start], length: units[end] - units[start] })
+    }
+    out
+}
+
+// MARK: Inlines
+
+/// A span of inline syntax to paint after a node's children.
+@derive(Copy)
+priv struct Syntax {
+    priv role: MarkdownRole
+    priv start: u64
+    priv end: u64
+}
+
+/// An inline element: emphasis, strong, strikethrough, a code span or a link, over
+/// `[start, end)` of its block's text.
+priv struct InlineNode {
+    priv role: MarkdownRole
+    priv start: u64
+    priv end: u64
+    priv syntax: Vec<Syntax>
+}
+
+/// An emphasis delimiter run. `[lo, hi)` is what is left of it: openers use their last
+/// characters (next to the text they open), closers their first.
+@derive(Copy)
+priv struct Delim {
+    priv ch: u8
+    priv lo: u64
+    priv hi: u64
+    priv len: u64
+    priv can_open: bool
+    priv can_close: bool
+    priv active: bool
+}
+
+/// A `[` or `![` waiting for its `]`.
+@derive(Copy)
+priv struct Bracket {
+    priv at: u64
+    priv image: bool
+    /// Delimiters before this one stay outside the link.
+    priv delims: u64
+    priv active: bool
+}
+
+/// Scans `t` left to right in the CommonMark way: code spans and autolinks as they come,
+/// brackets on a stack resolved at `]`, and emphasis by the delimiter algorithm (rule of
+/// three included; GFM strikethrough pairs `~` or `~~` runs of equal length). Reference links
+/// count when their label is in `labels`.
+priv fn inline_nodes(t: [u8], labels: Set<str>) -> Vec<InlineNode> {
+    let nodes: Vec<InlineNode> = []
+    let delims: Vec<Delim> = []
+    let brackets: Vec<Bracket> = []
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t[i]
+        if b == '\\' && i + 1 < t.len() && is_ascii_punct(t[i + 1]) {
+            i += 2
+        } else if b == '`' {
+            let n = run_of(t, i, '`')
+            let close = find_backtick_run(t, i + n, n)
+            if close is .Some(j) {
+                nodes.push(InlineNode { role: .InlineCode, start: i, end: j + n, syntax: [Syntax { role: .Delimiter, start: i, end: i + n }, Syntax { role: .Delimiter, start: j, end: j + n }] })
+                i = j + n
+            } else {
+                i += n
+            }
+        } else if b == '<' {
+            if autolink_end(t, i) is .Some(end) {
+                nodes.push(InlineNode { role: .Link, start: i, end, syntax: [Syntax { role: .Delimiter, start: i, end: i + 1 }, Syntax { role: .Delimiter, start: end - 1, end }] })
+                i = end
+            } else {
+                i = html_tag_end(t, i) ?? (i + 1)
+            }
+        } else if b == '!' && i + 1 < t.len() && t[i + 1] == '[' {
+            brackets.push(Bracket { at: i, image: true, delims: delims.len(), active: true })
+            i += 2
+        } else if b == '[' {
+            brackets.push(Bracket { at: i, image: false, delims: delims.len(), active: true })
+            i += 1
+        } else if b == ']' {
+            i = close_bracket(t, i, labels, mut nodes, mut delims, mut brackets)
+        } else if b == '*' || b == '_' || b == '~' {
+            let n = run_of(t, i, b)
+            let prev: Option<u8> = if i > 0 { .Some(t[i - 1]) } else { .None }
+            let next: Option<u8> = if i + n < t.len() { .Some(t[i + n]) } else { .None }
+            let left = !is_space(next) && (!is_punct(next) || is_space(prev) || is_punct(prev))
+            let right = !is_space(prev) && (!is_punct(prev) || is_space(next) || is_punct(next))
+            let can_open = if b == '_' { left && (!right || is_punct(prev)) } else { left }
+            let can_close = if b == '_' { right && (!left || is_punct(next)) } else { right }
+            if b != '~' || n <= 2 {
+                delims.push(Delim { ch: b, lo: i, hi: i + n, len: n, can_open, can_close, active: true })
+            }
+            i += n
+        } else if bare_autolink_end(t, i) is .Some(end) {
+            nodes.push(InlineNode { role: .Link, start: i, end, syntax: [] })
+            i = end
+        } else {
+            i += 1
+        }
+    }
+    process_emphasis(0, mut delims, mut nodes)
+    nodes
+}
+
+/// Handles the `]` at `i`: a link or image when an inline destination, a defined reference
+/// or a defined shortcut follows; otherwise literal text. Returns where scanning resumes.
+priv fn close_bracket(t: [u8], i: u64, labels: Set<str>, mut nodes: Vec<InlineNode>, mut delims: Vec<Delim>, mut brackets: Vec<Bracket>) -> u64 {
+    let .Some(opener) = (try brackets.pop()).ok() else { return i + 1 }
+    if !opener.active { return i + 1 }
+    let content_start = opener.at + (if opener.image { 2 } else { 1 })
+    let label = normalize_label(t[content_start..i])
+    let tail_end: Option<u64> = .None
+    let inline_tail = false
+    if i + 1 < t.len() && t[i + 1] == '(' {
+        tail_end = inline_link_end(t, i + 2)
+        inline_tail = tail_end is .Some(_)
+    }
+    if tail_end is .None && i + 1 < t.len() && t[i + 1] == '[' {
+        let close = std.bytes.find_byte(t, i + 2, t.len(), ']')
+        if close < t.len() {
+            let full = normalize_label(t[i + 2..close])
+            let key = if full.is_empty() { label.clone() } else { full }
+            if labels.contains(key) { tail_end = .Some(close + 1) }
+        }
+    }
+    if tail_end is .None && labels.contains(label) { tail_end = .Some(i + 1) }
+    let .Some(end) = tail_end else { return i + 1 }
+
+    let syntax: Vec<Syntax> = [Syntax { role: .Delimiter, start: opener.at, end: content_start }]
+    if inline_tail && end - i >= 3 {
+        syntax.push(Syntax { role: .Delimiter, start: i, end: i + 2 })
+        syntax.push(Syntax { role: .LinkDestination, start: i + 2, end: end - 1 })
+        syntax.push(Syntax { role: .Delimiter, start: end - 1, end })
+    } else {
+        syntax.push(Syntax { role: .Delimiter, start: i, end })
+    }
+    nodes.push(InlineNode { role: .Link, start: opener.at, end, syntax })
+    process_emphasis(opener.delims, mut delims, mut nodes)
+    // No links inside links: earlier `[` openers can no longer make one.
+    if !opener.image {
+        for k in 0..brackets.len() {
+            if !brackets[k].image { brackets[k].active = false }
+        }
+    }
+    end
+}
+
+/// The CommonMark "process emphasis" procedure over `delims[bottom..]`, which it then empties.
+priv fn process_emphasis(bottom: u64, mut delims: Vec<Delim>, mut nodes: Vec<InlineNode>) {
+    let closer = bottom
+    while closer < delims.len() {
+        let c = delims[closer]
+        if !c.active || !c.can_close {
+            closer += 1
+            continue
+        }
+        let found: Option<u64> = .None
+        let k = closer
+        while k > bottom {
+            k -= 1
+            let o = delims[k]
+            if !o.active || !o.can_open || o.ch != c.ch { continue }
+            if c.ch == '~' {
+                if o.hi - o.lo == c.hi - c.lo {
+                    found = .Some(k)
+                    break
+                }
+                continue
+            }
+            let odd_match = (o.can_close || c.can_open) && (o.len + c.len) % 3 == 0 && !(o.len % 3 == 0 && c.len % 3 == 0)
+            if !odd_match {
+                found = .Some(k)
+                break
+            }
+        }
+        let .Some(opener) = found else {
+            closer += 1
+            continue
+        }
+        let o = delims[opener]
+        let used: u64 = if c.ch == '~' { c.hi - c.lo } else if o.hi - o.lo >= 2 && c.hi - c.lo >= 2 { 2 } else { 1 }
+        let role: MarkdownRole = if c.ch == '~' { .Strikethrough } else if used == 2 { .Strong } else { .Emphasis }
+        nodes.push(InlineNode { role, start: o.hi - used, end: c.lo + used, syntax: [Syntax { role: .Delimiter, start: o.hi - used, end: o.hi }, Syntax { role: .Delimiter, start: c.lo, end: c.lo + used }] })
+        delims[opener].hi -= used
+        delims[closer].lo += used
+        for m in opener + 1..closer { delims[m].active = false }
+        if delims[opener].hi == delims[opener].lo { delims[opener].active = false }
+        if delims[closer].hi == delims[closer].lo {
+            delims[closer].active = false
+            closer += 1
+        }
+    }
+    delims.truncate(bottom)
+}
+
+priv fn run_of(t: [u8], at: u64, b: u8) -> u64 {
+    let end = at
+    while end < t.len() && t[end] == b { end += 1 }
+    end - at
+}
+
+/// Where the next backtick run of exactly `n` starts, at or after `from`.
+priv fn find_backtick_run(t: [u8], from: u64, n: u64) -> Option<u64> {
+    let i = from
+    while i < t.len() {
+        if t[i] == '`' {
+            let m = run_of(t, i, '`')
+            if m == n { return .Some(i) }
+            i += m
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+/// The end (after `>`) of a URI or email autolink starting at `<` at `at`.
+priv fn autolink_end(t: [u8], at: u64) -> Option<u64> {
+    let close = std.bytes.find_byte(t, at + 1, t.len(), '>')
+    if close >= t.len() { return .None }
+    let body = t[at + 1..close]
+    if body.is_empty() || std.slice.any(body, { b => b <= ' ' || b == '<' }) { return .None }
+    // scheme:..., the scheme 2 to 32 letters, digits, `+`, `.` or `-`, starting with a letter.
+    let colon = std.bytes.find_byte(body, 0, body.len(), ':')
+    if colon >= 2 && colon <= 32 && colon < body.len() && std.text.is_ascii_alpha(body[0]) && std.slice.all(body[..colon], { b => std.text.is_ascii_alnum(b) || b == '+' || b == '.' || b == '-' }) {
+        return .Some(close + 1)
+    }
+    let at_sign = std.bytes.find_byte(body, 0, body.len(), '@')
+    if at_sign > 0 && at_sign + 1 < body.len() && !std.slice.any(body, { b => b == '\\' }) { return .Some(close + 1) }
+    .None
+}
+
+/// The end of a raw HTML tag, comment or declaration starting at `<` at `at`.
+priv fn html_tag_end(t: [u8], at: u64) -> Option<u64> {
+    if at + 1 >= t.len() { return .None }
+    let n = t[at + 1]
+    let starts_tag = std.text.is_ascii_alpha(n) || n == '!' || n == '?' || (n == '/' && at + 2 < t.len() && std.text.is_ascii_alpha(t[at + 2]))
+    if !starts_tag { return .None }
+    let close = std.bytes.find_byte(t, at + 1, t.len(), '>')
+    if close >= t.len() { .None } else { .Some(close + 1) }
+}
+
+/// The end (after `)`) of an inline link tail whose destination starts at `from`, just after
+/// `](`: an optional `<...>` or balanced destination, an optional quoted title, blanks.
+priv fn inline_link_end(t: [u8], from: u64) -> Option<u64> {
+    let i = skip_blanks(t, from)
+    if i < t.len() && t[i] == '<' {
+        let close = i + 1
+        while close < t.len() && t[close] != '>' && t[close] != '\n' && t[close] != '<' {
+            close += if t[close] == '\\' { 2 } else { 1 }
+        }
+        if close >= t.len() || t[close] != '>' { return .None }
+        i = close + 1
+    } else {
+        let depth: u64 = 0
+        while i < t.len() && t[i] > ' ' {
+            if t[i] == '\\' && i + 1 < t.len() {
+                i += 2
+                continue
+            }
+            if t[i] == '(' { depth += 1 }
+            if t[i] == ')' {
+                if depth == 0 { break }
+                depth -= 1
+            }
+            i += 1
+        }
+        if depth > 0 { return .None }
+    }
+    let before_title = i
+    i = skip_blanks(t, i)
+    if i < t.len() && i > before_title && (t[i] == '"' || t[i] == '\'' || t[i] == '(') {
+        let quote: u8 = if t[i] == '(' { ')' } else { t[i] }
+        let close = i + 1
+        while close < t.len() && t[close] != quote {
+            close += if t[close] == '\\' { 2 } else { 1 }
+        }
+        if close >= t.len() { return .None }
+        i = skip_blanks(t, close + 1)
+    }
+    if i < t.len() && t[i] == ')' { .Some(i + 1) } else { .None }
+}
+
+priv fn skip_blanks(t: [u8], from: u64) -> u64 {
+    let i = from
+    while i < t.len() && (t[i] == ' ' || t[i] == '\t' || t[i] == '\n') { i += 1 }
+    i
+}
+
+/// The end of a GFM extended autolink (`www.`, `http://`, `https://`) starting at `at`, at a
+/// word boundary. Trailing punctuation and an unmatched `)` stay outside it.
+priv fn bare_autolink_end(t: [u8], at: u64) -> Option<u64> {
+    if at > 0 {
+        let p = t[at - 1]
+        if !(p == ' ' || p == '\t' || p == '\n' || p == '*' || p == '_' || p == '~' || p == '(') { return .None }
+    }
+    let rest = t[at..]
+    let prefix: u64 = if starts_with_bytes(rest, "www.") { 4 } else if starts_with_bytes(rest, "https://") { 8 } else if starts_with_bytes(rest, "http://") { 7 } else { 0 }
+    if prefix == 0 { return .None }
+    let end = at + prefix
+    while end < t.len() && t[end] > ' ' && t[end] != '<' { end += 1 }
+    loop {
+        if end <= at + prefix { return .None }
+        let last = t[end - 1]
+        if last == '?' || last == '!' || last == '.' || last == ',' || last == ':' || last == '*' || last == '_' || last == '~' || last == '\'' || last == '"' {
+            end -= 1
+            continue
+        }
+        if last == ')' {
+            let opens = std.slice.all(t[at..end], { b => b != '(' })
+            if opens {
+                end -= 1
+                continue
+            }
+        }
+        break
+    }
+    .Some(end)
+}
+
+priv fn starts_with_bytes(t: [u8], prefix: str) -> bool {
+    let p: [u8] = prefix
+    t.len() >= p.len() && t[..p.len()].eq(p)
+}
+
+priv fn is_ascii_punct(b: u8) -> bool {
+    (b >= '!' && b <= '/') || (b >= ':' && b <= '@') || (b >= '[' && b <= '`') || (b >= '{' && b <= '~')
+}
+
+/// Whitespace for flanking: none (the start or end of the text) counts as whitespace.
+priv fn is_space(b: Option<u8>) -> bool {
+    match b {
+        .None => true
+        .Some(c) => c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12
+    }
+}
+
+priv fn is_punct(b: Option<u8>) -> bool {
+    match b {
+        .None => false
+        .Some(c) => is_ascii_punct(c)
+    }
+}
+
+/// A link label as references match it: trimmed, inner whitespace collapsed, ASCII folded.
+priv fn normalize_label(t: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(t.len())
+    let space = false
+    for b in t {
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            space = !out.is_empty()
+            continue
+        }
+        if space { out.push_byte(' ') }
+        space = false
+        out.push_byte(std.text.ascii_lower(b))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The labels of the link reference definitions in `source` (`[label]: destination` lines),
+/// which `md` strips from paragraphs without reporting.
+priv fn reference_labels(source: str) -> Set<str> {
+    let labels: Set<str> = []
+    for line in source.split("\n") {
+        let bytes: [u8] = line
+        let at: u64 = 0
+        while at < 3 && at < bytes.len() && bytes[at] == ' ' { at += 1 }
+        if at >= bytes.len() || bytes[at] != '[' || (at + 1 < bytes.len() && bytes[at + 1] == '^') { continue }
+        let close = std.bytes.find_byte(bytes, at + 1, bytes.len(), ']')
+        if close + 1 < bytes.len() && bytes[close + 1] == ':' && close > at + 1 {
+            let _ = labels.insert(normalize_label(bytes[at + 1..close]))
+        }
+    }
+    labels
+}

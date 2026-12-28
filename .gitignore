@@ -1,9 +1,5 @@
-# SwiftPM build output and editor state
-.build/
-.swiftpm/
-
 # Amp orb portal registrations
 .amp/portals/*
 
-# make app output
+# make build and make app output
 /build/

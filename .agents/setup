@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # Prepares a Linux orb for this repository. The app itself is AppKit and builds only on
-# macOS (use the Mac satellite for that); on Linux the Swift toolchain builds and tests the
-# AppKit-free ReaderCore target and runs swift format.
+# macOS (use the Mac satellite for that); on Linux Blood checks, lints and tests everything
+# else.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-SWIFT_VERSION=6.4.2
-SWIFT_HOME=/opt/swift-$SWIFT_VERSION
+BLOOD_VERSION=0.0.26
 
 step() {
   echo "==> $1"
@@ -15,14 +14,10 @@ step() {
 }
 done_step() { echo "    done in ${SECONDS}s"; }
 
-# Runtime libraries the Swift toolchain needs on Debian 12 (from swift.org's install guide).
-packages=(
-  binutils git gnupg2 libc6-dev libcurl4-openssl-dev libedit2 libgcc-12-dev libpython3-dev
-  libsqlite3-0 libstdc++-12-dev libxml2-dev libz3-dev pkg-config tzdata unzip zlib1g-dev
-)
+# Blood compiles through clang and links with lld.
 step "system packages"
 missing=()
-for p in "${packages[@]}"; do
+for p in clang lld; do
   dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing+=("$p")
 done
 if ((${#missing[@]})); then
@@ -31,24 +26,19 @@ if ((${#missing[@]})); then
 fi
 done_step
 
-step "Swift $SWIFT_VERSION toolchain"
-if [[ ! -x $SWIFT_HOME/usr/bin/swift ]]; then
+step "Blood $BLOOD_VERSION"
+if ! "$HOME/.blood/bin/blood" --version 2>/dev/null | grep -q "^blood $BLOOD_VERSION "; then
   tmp=$(mktemp -d)
-  url="https://download.swift.org/swift-$SWIFT_VERSION-release/debian12/swift-$SWIFT_VERSION-RELEASE/swift-$SWIFT_VERSION-RELEASE-debian12.tar.gz"
-  curl -fsSL --retry 3 "$url" -o "$tmp/swift.tar.gz"
-  sudo mkdir -p "$SWIFT_HOME"
-  sudo tar -xzf "$tmp/swift.tar.gz" -C "$SWIFT_HOME" --strip-components=1
+  curl -fsSL --retry 3 https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$tmp/install.sh"
+  sh "$tmp/install.sh" --version "$BLOOD_VERSION"
   rm -rf "$tmp"
 fi
-# Symlinks in /usr/local/bin put the toolchain on every shell's PATH, login or not; the
-# drivers resolve their toolchain through the symlink.
-for tool in swift swiftc swift-format sourcekit-lsp lldb; do
-  sudo ln -sfn "$SWIFT_HOME/usr/bin/$tool" "/usr/local/bin/$tool"
-done
-swift --version
+# A symlink in /usr/local/bin puts blood on every shell's PATH, login or not.
+sudo ln -sfn "$HOME/.blood/bin/blood" /usr/local/bin/blood
+blood --version
 done_step
 
-step "package dependencies and warm build"
-swift package resolve
-swift build --build-tests
+step "package dependencies and tests"
+blood pkg fetch
+blood test
 done_step

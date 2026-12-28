@@ -1,0 +1,42 @@
+namespace zenread
+
+// Expected HTML follows the GFM spec's examples (https://github.github.com/gfm/), in the
+// serialization `md` writes.
+
+test "tables (spec example 198)" {
+    assert markdown_html("| foo | bar |\n| --- | --- |\n| baz | bim |") == "<table>\n<thead>\n<tr>\n<th>foo</th>\n<th>bar</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>baz</td>\n<td>bim</td>\n</tr>\n</tbody>\n</table>\n"
+}
+
+test "strikethrough (491), task lists (279) and www autolinks (621)" {
+    assert markdown_html("~~Hi~~ Hello, world!") == "<p><del>Hi</del> Hello, world!</p>\n"
+    assert markdown_html("- [ ] foo\n- [x] bar") == "<ul>\n<li><input disabled=\"\" type=\"checkbox\"> foo</li>\n<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> bar</li>\n</ul>\n"
+    assert markdown_html("www.commonmark.org") == "<p><a href=\"http://www.commonmark.org\">www.commonmark.org</a></p>\n"
+}
+
+test "disallowed raw HTML is escaped, other raw HTML passes through (652), code is escaped" {
+    assert markdown_html("<strong> <title> <style> <em>") == "<p><strong> &lt;title> &lt;style> <em></p>\n"
+    assert markdown_html("`a<b>`") == "<p><code>a&lt;b&gt;</code></p>\n"
+}
+
+test "footnotes link to a numbered list at the end" {
+    let html = markdown_html("Note[^1].\n\n[^1]: Detail.")
+    assert html == "<p>Note<sup class=\"footnote-ref\"><a href=\"#fn-1\" id=\"fnref-1\" data-footnote-ref>1</a></sup>.</p>\n<section class=\"footnotes\" data-footnotes>\n<ol>\n<li id=\"fn-1\">\n<p>Detail. <a href=\"#fnref-1\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"1\" aria-label=\"Back to reference 1\">↩</a></p>\n</li>\n</ol>\n</section>\n"
+}
+
+test "footnotes number by first citation, link back to every citation, and skip code" {
+    let html = markdown_html("B[^b], A[^a], b again[^b], `[^a]` and [^none].\n\n[^a]: First\n    defined.\n\n[^b]: Second.\n\n    More of it.\n\nAfter.\n\n```\n[^a]: not a note\n```\n")
+    assert html.contains("B<sup class=\"footnote-ref\"><a href=\"#fn-b\" id=\"fnref-b\" data-footnote-ref>1</a></sup>")
+    assert html.contains("A<sup class=\"footnote-ref\"><a href=\"#fn-a\" id=\"fnref-a\" data-footnote-ref>2</a></sup>")
+    assert html.contains("again<sup class=\"footnote-ref\"><a href=\"#fn-b\" id=\"fnref-b-2\" data-footnote-ref>1</a></sup>")
+    assert html.contains("<code>[^a]</code> and [^none].")
+    assert html.contains("<p>After.</p>")
+    assert html.contains("<pre><code>[^a]: not a note\n</code></pre>")
+    assert html.contains("<li id=\"fn-b\">\n<p>Second.</p>\n<p>More of it. <a href=\"#fnref-b\"")
+    assert html.contains("aria-label=\"Back to reference 1-2\">↩<sup class=\"footnote-ref\">2</sup></a></p>")
+    assert html.contains("<li id=\"fn-a\">\n<p>First\ndefined. <a href=\"#fnref-a\"")
+    assert (html.find("<li id=\"fn-b\">") ?? 0) < (html.find("<li id=\"fn-a\">") ?? 0)
+}
+
+test "text without footnotes renders as plain GFM" {
+    assert markdown_html("[^x] is not a note") == "<p>[^x] is not a note</p>\n"
+}

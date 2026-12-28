@@ -1,0 +1,274 @@
+namespace zenread
+
+/// GitHub Flavored Markdown to HTML: tables, task lists, strikethrough, extended autolinks and
+/// tag filtering come from `md` (the GFM reader behind `bmd`), and footnotes from this file,
+/// in the markup github.com writes for them. Raw HTML in the source passes through, apart from
+/// the tags GFM filters (`<script>`, `<iframe>`, `<style>` and so on), as on github.com.
+pub fn markdown_html(markdown: str) -> str {
+    let notes = Footnotes.take(markdown)
+    let html = render_gfm(notes.stripped)
+    let refs = FootnoteRefs { notes: notes.defs, order: [], counts: [] }
+    let out = link_footnote_refs(html, mut refs)
+    // A footnote's own text can cite another note; those join the end of the list as found.
+    let items = ""
+    let i: u64 = 0
+    while i < refs.order.len() {
+        let note = refs.order[i]
+        let body = link_footnote_refs(render_gfm(refs.notes[note].body), mut refs)
+        items.push(footnote_item(refs.notes[note].label, i + 1, refs.counts[i], body))
+        i += 1
+    }
+    if !items.is_empty() {
+        out.push("<section class=\"footnotes\" data-footnotes>\n<ol>\n")
+        out.push(items)
+        out.push("</ol>\n</section>\n")
+    }
+    out
+}
+
+priv fn render_gfm(markdown: str) -> str {
+    md.to_html_with(markdown, md.Options { unsafe_html: true, ..md.Options.gfm() })
+}
+
+/// One `[^label]: text` definition, with its continuation lines.
+priv struct FootnoteDef {
+    priv label: str
+    /// The label as references match it: ASCII case folded.
+    priv key: str
+    priv body: str
+}
+
+/// The source without its footnote definitions, and the definitions.
+priv struct Footnotes {
+    priv stripped: str
+    priv defs: Vec<FootnoteDef>
+}
+
+/// Splits footnote definitions out of `markdown`. A definition starts a block (the line before
+/// it is blank or another definition) outside fenced code, and runs on through lazy lines to
+/// the next blank line and through indented paragraphs after it. Each definition line becomes
+/// a blank line, so the blocks around it stay apart.
+priv fn Footnotes.take(markdown: str) -> Footnotes {
+    let lines = markdown.split("\n")
+    let stripped = ""
+    let defs: Vec<FootnoteDef> = []
+    let fence: Option<Fence> = .None
+    let previous_blank = true
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        i += 1
+        if fence is .Some(f) {
+            if f.closes(line) { fence = .None }
+        } else if previous_blank && definition_label(line) is .Some((label, rest)) {
+            let body = rest
+            body.push("\n")
+            // Lazy continuation lines, up to a blank line.
+            while i < lines.len() && !is_blank(lines[i]) && definition_label(lines[i]) is .None {
+                body.push(lines[i])
+                body.push("\n")
+                stripped.push("\n")
+                i += 1
+            }
+            // Indented paragraphs after blank lines.
+            loop {
+                let j = i
+                while j < lines.len() && is_blank(lines[j]) { j += 1 }
+                if j == i || j >= lines.len() || !is_indented(lines[j]) { break }
+                while i < j {
+                    body.push("\n")
+                    stripped.push("\n")
+                    i += 1
+                }
+                while i < lines.len() && (is_indented(lines[i]) || (!is_blank(lines[i]) && definition_label(lines[i]) is .None && !is_blank(lines[i - 1]))) {
+                    body.push(unindent(lines[i]))
+                    body.push("\n")
+                    stripped.push("\n")
+                    i += 1
+                }
+            }
+            let key = std.text.ascii_lower_str(label)
+            if !defs.any({ d => d.key == key }) { defs.push(FootnoteDef { label, key, body }) }
+            stripped.push(if i < lines.len() { "\n" } else { "" })
+            previous_blank = true
+            continue
+        } else {
+            fence = Fence.opening(line)
+        }
+        stripped.push(line)
+        if i < lines.len() { stripped.push("\n") }
+        previous_blank = is_blank(line)
+    }
+    Footnotes { stripped, defs }
+}
+
+/// `[^label]:` at the start of `line` (after up to three spaces): the label, and the text
+/// after the colon with the spaces before it dropped.
+priv fn definition_label(line: str) -> Option<(str, str)> {
+    let bytes: [u8] = line
+    let at: u64 = 0
+    while at < 3 && at < bytes.len() && bytes[at] == ' ' { at += 1 }
+    if at + 2 >= bytes.len() || bytes[at] != '[' || bytes[at + 1] != '^' { return .None }
+    let start = at + 2
+    let end = start
+    while end < bytes.len() && is_label_byte(bytes[end]) { end += 1 }
+    if end == start || end + 1 >= bytes.len() || bytes[end] != ']' || bytes[end + 1] != ':' { return .None }
+    let rest = end + 2
+    while rest < bytes.len() && (bytes[rest] == ' ' || bytes[rest] == '\t') { rest += 1 }
+    .Some((std.text.from_utf8_lossy(bytes[start..end]), std.text.from_utf8_lossy(bytes[rest..])))
+}
+
+/// Bytes a footnote label may hold: anything but whitespace, brackets and markup.
+priv fn is_label_byte(b: u8) -> bool {
+    b > ' ' && b != '[' && b != ']' && b != '<' && b != '>' && b != '&' && b != '"' && b != 127
+}
+
+priv fn is_blank(line: str) -> bool {
+    std.text.trim_bytes(line, { b => b == ' ' || b == '\t' || b == '\r' }).is_empty()
+}
+
+/// Four spaces or a tab: the indent that continues a footnote past a blank line.
+priv fn is_indented(line: str) -> bool {
+    !is_blank(line) && (line.starts_with("    ") || line.starts_with("\t"))
+}
+
+priv fn unindent(line: str) -> str {
+    if line.starts_with("\t") { return line.strip_prefix("\t") ?? line.clone() }
+    let bytes: [u8] = line
+    let at: u64 = 0
+    while at < 4 && at < bytes.len() && bytes[at] == ' ' { at += 1 }
+    std.text.from_utf8_lossy(bytes[at..])
+}
+
+/// An open code fence: its character and length.
+@derive(Copy)
+priv struct Fence {
+    priv ch: u8
+    priv len: u64
+}
+
+/// The fence `line` opens, after up to three spaces of indent.
+priv fn Fence.opening(line: str) -> Option<Fence> {
+    let bytes: [u8] = line
+    let at: u64 = 0
+    while at < 3 && at < bytes.len() && bytes[at] == ' ' { at += 1 }
+    if at >= bytes.len() || (bytes[at] != '`' && bytes[at] != '~') { return .None }
+    let ch = bytes[at]
+    let end = at
+    while end < bytes.len() && bytes[end] == ch { end += 1 }
+    if end - at < 3 { return .None }
+    // A backtick fence's info string may not hold a backtick.
+    if ch == '`' && std.slice.any(bytes[end..], { b => b == '`' }) { return .None }
+    .Some(Fence { ch, len: end - at })
+}
+
+/// Whether `line` closes the fence: the same character at least as many times, then blanks.
+priv fn Fence.closes(f: Fence, line: str) -> bool {
+    let bytes: [u8] = line
+    let at: u64 = 0
+    while at < 3 && at < bytes.len() && bytes[at] == ' ' { at += 1 }
+    let end = at
+    while end < bytes.len() && bytes[end] == f.ch { end += 1 }
+    end - at >= f.len && bytes[end..].all({ b => b == ' ' || b == '\t' || b == '\r' })
+}
+
+/// The definitions references can cite, and the order and count of the ones cited.
+priv struct FootnoteRefs {
+    priv notes: Vec<FootnoteDef>
+    /// Indexes into `notes`, in the order they were first cited; a note's number is its
+    /// position here plus one.
+    priv order: Vec<u64>
+    /// How many times each note in `order` was cited.
+    priv counts: Vec<u64>
+}
+
+/// `html` with every `[^label]` in its text that names a definition turned into a numbered
+/// link to the note. References inside tags, `<code>` and `<pre>` stay as written.
+priv fn link_footnote_refs(html: str, mut refs: FootnoteRefs) -> str {
+    if refs.notes.is_empty() { return html.clone() }
+    let bytes: [u8] = html
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 64)
+    let code_depth: u64 = 0
+    let i: u64 = 0
+    let copied: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == '<' {
+            let end = i
+            while end < bytes.len() && bytes[end] != '>' { end += 1 }
+            let tag = tag_name(bytes[i + 1..end])
+            if tag == "code" || tag == "pre" { code_depth += 1 }
+            if (tag == "/code" || tag == "/pre") && code_depth > 0 { code_depth -= 1 }
+            i = end + 1
+            continue
+        }
+        if b == '[' && code_depth == 0 && i + 2 < bytes.len() && bytes[i + 1] == '^' {
+            let start = i + 2
+            let end = start
+            while end < bytes.len() && is_label_byte(bytes[end]) { end += 1 }
+            if end > start && end < bytes.len() && bytes[end] == ']' {
+                let key = std.text.ascii_lower_str(std.text.from_utf8_lossy(bytes[start..end]))
+                if std.slice.find_index(refs.notes, { d => d.key == key }) is .Some(note) {
+                    out.push_bytes(bytes[copied..i])
+                    out.push_str(cite(mut refs, note))
+                    i = end + 1
+                    copied = i
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    if copied < bytes.len() { out.push_bytes(bytes[copied..]) }
+    out.to_str() ?? html.clone()
+}
+
+/// The lowercase tag name at the start of `inside` (the text between `<` and `>`), with a
+/// leading `/` for a closing tag.
+priv fn tag_name(inside: [u8]) -> str {
+    let end: u64 = if inside.len() > 0 && inside[0] == '/' { 1 } else { 0 }
+    while end < inside.len() && std.text.is_ascii_alnum(inside[end]) { end += 1 }
+    std.text.ascii_lower_str(std.text.from_utf8_lossy(inside[..end]))
+}
+
+/// The superscript link for a citation of `note`, numbering the note on its first citation.
+priv fn cite(mut refs: FootnoteRefs, note: u64) -> str {
+    let index = refs.order.index_of(note) ?? refs.order.len()
+    if index == refs.order.len() {
+        refs.order.push(note)
+        refs.counts.push(0)
+    }
+    refs.counts[index] += 1
+    let number = index + 1
+    let label = refs.notes[note].label.clone()
+    let id = if refs.counts[index] == 1 { "fnref-$label" } else { "fnref-$label-${refs.counts[index]}" }
+    "<sup class=\"footnote-ref\"><a href=\"#fn-$label\" id=\"$id\" data-footnote-ref>$number</a></sup>"
+}
+
+/// One note in the closing list: its text, then a link back to each citation, inside the
+/// last paragraph when the text ends with one.
+priv fn footnote_item(label: str, number: u64, citations: u64, body: str) -> str {
+    let backrefs = ""
+    for k in 1..=citations {
+        let suffix = if k == 1 { "" } else { "-$k" }
+        let mark = if k == 1 { "↩" } else { "↩<sup class=\"footnote-ref\">$k</sup>" }
+        if k > 1 { backrefs.push(" ") }
+        backrefs.push("<a href=\"#fnref-$label$suffix\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"$number$suffix\" aria-label=\"Back to reference $number$suffix\">$mark</a>")
+    }
+    let text = body.trim_end()
+    let item = "<li id=\"fn-$label\">\n"
+    if text.ends_with("</p>") {
+        let bytes: [u8] = text
+        item.push(std.text.from_utf8_lossy(bytes[..bytes.len() - 4]))
+        item.push(" ")
+        item.push(backrefs)
+        item.push("</p>\n")
+    } else {
+        item.push(text)
+        item.push("\n<p>")
+        item.push(backrefs)
+        item.push("</p>\n")
+    }
+    item.push("</li>\n")
+    item
+}

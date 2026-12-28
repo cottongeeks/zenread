@@ -1,0 +1,180 @@
+namespace zenread
+
+/// A reading-oriented scroll key.
+@derive(Copy, Eq, Show)
+pub enum ScrollCommand {
+    PageDown
+    PageUp
+    LineDown
+    LineUp
+    Top
+    Bottom
+}
+
+/// How much of the visible height a page step moves.
+pub const PAGE_FRACTION: f64 = 0.85
+
+/// `NSEventModifierFlags` the reader reads.
+pub const SHIFT: u64 = 131072
+pub const COMMAND: u64 = 1048576
+pub const NUMERIC_PAD: u64 = 2097152
+/// `NSEventModifierFlagDeviceIndependentFlagsMask`.
+pub const DEVICE_INDEPENDENT: u64 = 0xFFFF0000
+
+/// The command a key press asks for, or `.None` when it is not a scroll key. `flags` are the
+/// device-independent modifier flags, `chars` the characters ignoring modifiers.
+pub fn scroll_command(key_code: u16, chars: str, flags: u64) -> Option<ScrollCommand> {
+    let command = (flags & COMMAND) != 0
+    if key_code == 49 { return .Some(if (flags & SHIFT) != 0 { .PageUp } else { .PageDown }) } // space
+    if key_code == 121 || chars == "f" || chars == "d" { return .Some(.PageDown) } // page down
+    if key_code == 116 || chars == "b" || chars == "u" { return .Some(.PageUp) } // page up
+    if key_code == 125 || chars == "j" { return .Some(if command { .Bottom } else { .LineDown }) } // down arrow
+    if key_code == 126 || chars == "k" { return .Some(if command { .Top } else { .LineUp }) } // up arrow
+    if key_code == 115 || chars == "g" { return .Some(.Top) } // home
+    if key_code == 119 || chars == "G" { return .Some(.Bottom) } // end
+    .None
+}
+
+/// A scroll view containing a single read-only text column centred on screen: the Markdown
+/// source with its syntax coloured, or plain text. Owns the thin overlay scroller and the
+/// keyboard scrolling. Its text view's class never scrolls itself to the (invisible) caret,
+/// which AppKit does when a text view becomes first responder and would hide the top inset on
+/// launch; all scrolling here is driven by the user.
+@derive(Copy)
+pub struct ReaderView {
+    pub scroll: Obj
+    pub text_view: Obj
+    priv mode: TextMode
+    /// One-line scroll step: the body line height. Taken from the body font, not the text
+    /// view's font, which reports the first character's font (a heading or code block in
+    /// Markdown).
+    priv line_step: f64
+    /// Column width for the body font.
+    priv measure: f64
+}
+
+/// Shows `text` styled by `document` for `mode` in `font`.
+pub fn ReaderView.new(text_view_class: ObjcClass, frame: CgRect, text: str, mode: TextMode, font: Obj) -> ReaderView needs { Cocoa } {
+    let measure_width = measure(Cocoa.point_size(font))
+    let container = Cocoa.init_text_container(Cocoa.alloc(Cocoa.text_container_class()), size(measure_width, 1.0e7))
+    Cocoa.set_width_tracks_text_view(container, false)
+    Cocoa.set_line_fragment_padding(container, 0.0)
+    let layout = Cocoa.new(Cocoa.layout_manager_class())
+    Cocoa.add_text_container(layout, container)
+    // The text storage owns the layout manager and container; it lives as long as the view.
+    let storage = Cocoa.init_text_storage(Cocoa.alloc(Cocoa.text_storage_class()), document(text, mode, font))
+    Cocoa.add_layout_manager(storage, layout)
+    let text_view = Cocoa.init_text_view(Cocoa.alloc(text_view_class), frame, container)
+    let scroll = Cocoa.init_with_frame(Cocoa.alloc(Cocoa.scroll_view_class()), frame)
+    let v = ReaderView { scroll, text_view, mode, line_step: Cocoa.point_size(font) * LEADING, measure: measure_width }
+    v.configure_text_view()
+    v.configure_scroll_view()
+    Cocoa.set_document_view(scroll, text_view)
+    Cocoa.release(text_view)
+    v.layout_column()
+    v
+}
+
+priv fn ReaderView.configure_text_view(v: ReaderView) needs { Cocoa } {
+    let t = v.text_view
+    Cocoa.set_editable(t, false)
+    Cocoa.set_selectable(t, true)
+    Cocoa.set_rich_text(t, false)
+    Cocoa.set_draws_background(t, false)
+    Cocoa.set_vertically_resizable(t, true)
+    Cocoa.set_horizontally_resizable(t, false)
+    Cocoa.set_autoresizing_mask(t, 2) // width
+    Cocoa.set_min_size(t, size(0.0, 0.0))
+    Cocoa.set_max_size(t, size(1.0e7, 1.0e7))
+    Cocoa.set_uses_font_panel(t, false)
+    Cocoa.set_allows_undo(t, false)
+    Cocoa.set_automatic_link_detection(t, false)
+    Cocoa.set_automatic_data_detection(t, false)
+    // A reader has nothing to rewrite, so no Writing Tools or Summarize in the context menu.
+    // (A read-only text view shows no Writing Tools button on selected text anyway.)
+    Cocoa.set_writing_tools_behavior(t, -1)
+    let selected = Cocoa.autorelease(Cocoa.new(Cocoa.mutable_dictionary_class()))
+    Cocoa.set_object_for_key(selected, Cocoa.color_white(Cocoa.color_class(), 1.0, 0.18), ns("NSBackgroundColor"))
+    Cocoa.set_selected_text_attributes(t, selected)
+    Cocoa.set_insertion_point_color(t, Cocoa.clear_color(Cocoa.color_class()))
+    Cocoa.set_uses_font_leading(Cocoa.layout_manager(t), false)
+    Cocoa.set_selected_range(t, NsRange { location: 0, length: 0 })
+}
+
+priv fn ReaderView.configure_scroll_view(v: ReaderView) needs { Cocoa } {
+    let s = v.scroll
+    Cocoa.set_draws_background(s, false)
+    Cocoa.set_has_vertical_scroller(s, true)
+    Cocoa.set_has_horizontal_scroller(s, false)
+    Cocoa.set_autohides_scrollers(s, true)
+    // Overlay scrollers are the thin, fade-away kind; the light knob style is the one meant
+    // for dark content.
+    Cocoa.set_scroller_style(s, 1)
+    Cocoa.set_scroller_knob_style(s, 2)
+    Cocoa.set_vertical_scroll_elasticity(s, 2) // allowed
+    Cocoa.set_horizontal_scroll_elasticity(s, 1) // none
+    Cocoa.set_border_type(s, 0) // no border
+    Cocoa.set_autoresizing_mask(s, 2 | 16)
+}
+
+/// Centres the measure-wide text container inside the view by padding the text view's inset.
+/// Vertical inset gives the first line some breathing room from the top of the screen. Runs
+/// again whenever the view changes size.
+pub fn ReaderView.layout_column(v: ReaderView) needs { Cocoa } {
+    let bounds = Cocoa.bounds(v.scroll)
+    let width = bounds.size.width
+    let column = std.f64.min(v.measure, width - 2.0 * MARGIN)
+    Cocoa.set_container_size(Cocoa.text_container(v.text_view), size(column, 1.0e7))
+    let side = std.f64.max(MARGIN, (width - column) / 2.0)
+    let top = std.f64.round(bounds.size.height * 0.12)
+    Cocoa.set_text_container_inset(v.text_view, size(side, top))
+}
+
+/// Scrolls to the start of the document without animation.
+pub fn ReaderView.scroll_to_top(v: ReaderView) needs { Cocoa } {
+    let clip = Cocoa.content_view(v.scroll)
+    Cocoa.scroll_to_point(clip, CgPoint { x: 0.0, y: 0.0 })
+    Cocoa.reflect_scrolled_clip_view(v.scroll, clip)
+}
+
+/// Sets the body text in `font`, scaling the column with it and keeping the reading position:
+/// the same fraction of the document stays at the top of the screen.
+pub fn ReaderView.set_font(mut v: ReaderView, text: str, font: Obj) needs { Cocoa } {
+    let clip = Cocoa.content_view(v.scroll)
+    let fraction = Cocoa.bounds(clip).origin.y / std.f64.max(1.0, Cocoa.frame(v.text_view).size.height)
+    v.line_step = Cocoa.point_size(font) * LEADING
+    v.measure = measure(Cocoa.point_size(font))
+    Cocoa.set_attributed_string(Cocoa.text_storage(v.text_view), document(text, v.mode, font))
+    v.layout_column()
+    Cocoa.ensure_layout(Cocoa.layout_manager(v.text_view), Cocoa.text_container(v.text_view))
+    Cocoa.size_to_fit(v.text_view)
+    let height = Cocoa.frame(v.text_view).size.height
+    let max_y = std.f64.max(0.0, height - Cocoa.bounds(clip).size.height)
+    Cocoa.scroll_to_point(clip, CgPoint { x: 0.0, y: std.f64.min(max_y, std.f64.round(fraction * height)) })
+    Cocoa.reflect_scrolled_clip_view(v.scroll, clip)
+}
+
+pub fn ReaderView.scroll_by(v: ReaderView, command: ScrollCommand) needs { Cocoa } {
+    let clip = Cocoa.content_view(v.scroll)
+    let visible = Cocoa.bounds(clip)
+    let max_y = std.f64.max(0.0, Cocoa.frame(v.text_view).size.height - visible.size.height)
+    let page = visible.size.height * PAGE_FRACTION
+    let y = match command {
+        .PageDown => visible.origin.y + page
+        .PageUp => visible.origin.y - page
+        .LineDown => visible.origin.y + v.line_step
+        .LineUp => visible.origin.y - v.line_step
+        .Top => 0.0
+        .Bottom => max_y
+    }
+    let target = CgPoint { x: 0.0, y: std.f64.min(std.f64.max(0.0, y), max_y) }
+    let context = Cocoa.animation_context_class()
+    Cocoa.begin_animation_group(context)
+    let current = Cocoa.current_animation_context(context)
+    Cocoa.set_duration(current, 0.18)
+    Cocoa.set_timing_function(current, Cocoa.timing_function_named(Cocoa.timing_function_class(), ns("easeOut")))
+    Cocoa.set_bounds_origin(Cocoa.animator(clip), target)
+    Cocoa.reflect_scrolled_clip_view(v.scroll, clip)
+    Cocoa.end_animation_group(context)
+    Cocoa.flash_scrollers(v.scroll)
+}

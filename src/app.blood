@@ -1,0 +1,549 @@
+namespace zenread
+
+// The app: its Objective-C classes, the window setup, documents opened from Finder, the menu
+// and key dispatch. Blood runs the event loop itself (`run`), so the app's state lives in an
+// ordinary `App` value; the classes' methods only post application-defined events to that
+// loop, or answer AppKit and WebKit without needing the state at all.
+
+/// Application-defined event subtypes the methods below post to the event loop. `data1`
+/// carries `EVENT_TAG`, so other app-defined events pass through.
+priv const EVENT_TAG: i64 = 0x5A52
+priv const EVENT_LAUNCHED: i16 = 1
+priv const EVENT_OPEN: i16 = 2
+priv const EVENT_TOGGLE_VIEW: i16 = 3
+priv const EVENT_TOGGLE_MODE: i16 = 4
+priv const EVENT_CORNER_ENTERED: i16 = 5
+priv const EVENT_CORNER_EXITED: i16 = 6
+priv const EVENT_SCREENS_CHANGED: i16 = 7
+
+/// `NSEventType` values the loop reads.
+priv const KEY_DOWN: u64 = 10
+priv const APPLICATION_DEFINED: u64 = 15
+
+/// Posts an application-defined event of `subtype` to the event loop.
+priv fn post(subtype: i16) needs { Cocoa } {
+    let app = Cocoa.shared_application(Cocoa.application_class())
+    if Cocoa.other_event(Cocoa.event_class(), APPLICATION_DEFINED, CgPoint { x: 0.0, y: 0.0 }, 0, 0.0, 0, .None, subtype, EVENT_TAG, 0) is .Some(e) {
+        Cocoa.post_event(app, e, false)
+    }
+}
+
+/// The key the app delegate keeps Finder's documents under until the loop takes them.
+priv fn open_urls_key() -> ObjcSel needs { Cocoa } { sel("zenreadOpenURLs") }
+
+// MARK: Methods
+
+/// `canBecomeKeyWindow`, `canBecomeMainWindow`: a borderless window refuses both by default.
+@c_fn("zenread_yes")
+pub fn imp_yes(this: Obj, cmd: ObjcSel) -> bool { true }
+
+/// `constrainFrameRect:toScreen:`: AppKit nudges windows to keep their title bar on screen;
+/// a full-screen borderless window must be placed exactly where asked.
+@c_fn("zenread_constrain_frame")
+pub fn imp_constrain_frame(this: Obj, cmd: ObjcSel, move frame: CgRect, screen: Option<Obj>) -> CgRect { frame }
+
+/// `scrollRangeToVisible:` on the reading text view: never scroll to the invisible caret.
+@c_fn("zenread_ignore_range")
+pub fn imp_ignore_range(this: Obj, cmd: ObjcSel, move range: NsRange) {}
+
+@c_fn("zenread_did_finish_launching")
+pub fn imp_did_finish_launching(this: Obj, cmd: ObjcSel, notification: Obj) {
+    provide { Cocoa } { post(EVENT_LAUNCHED) }
+}
+
+/// Documents from Finder, the Dock or `open`: during launch when they started the app, and
+/// later when it is already running.
+@c_fn("zenread_open_urls")
+pub fn imp_open_urls(this: Obj, cmd: ObjcSel, app: Obj, urls: Obj) {
+    provide { Cocoa } {
+        Cocoa.set_associated_object(this, open_urls_key(), .Some(urls), 1) // retain, nonatomic
+        post(EVENT_OPEN)
+    }
+}
+
+@c_fn("zenread_toggle_view")
+pub fn imp_toggle_view(this: Obj, cmd: ObjcSel, sender: Obj) {
+    provide { Cocoa } { post(EVENT_TOGGLE_VIEW) }
+}
+
+@c_fn("zenread_toggle_mode")
+pub fn imp_toggle_mode(this: Obj, cmd: ObjcSel, sender: Obj) {
+    provide { Cocoa } { post(EVENT_TOGGLE_MODE) }
+}
+
+@c_fn("zenread_mouse_entered")
+pub fn imp_mouse_entered(this: Obj, cmd: ObjcSel, event: Obj) {
+    provide { Cocoa } { post(EVENT_CORNER_ENTERED) }
+}
+
+@c_fn("zenread_mouse_exited")
+pub fn imp_mouse_exited(this: Obj, cmd: ObjcSel, event: Obj) {
+    provide { Cocoa } { post(EVENT_CORNER_EXITED) }
+}
+
+/// `NSApplicationDidChangeScreenParametersNotification`: a display was connected or removed,
+/// or changed resolution, arrangement or which one is main.
+@c_fn("zenread_screens_changed")
+pub fn imp_screens_changed(this: Obj, cmd: ObjcSel, notification: Obj) {
+    provide { Cocoa } { post(EVENT_SCREENS_CHANGED) }
+}
+
+/// `webView:decidePolicyForNavigationAction:decisionHandler:`. The handler is a block taking
+/// the policy; its function pointer sits 16 bytes into the block.
+@c_fn("zenread_decide_policy")
+pub fn imp_decide_policy(this: Obj, cmd: ObjcSel, web_view: Obj, action: Obj, handler: Obj) {
+    let policy: i64 = provide { Cocoa } {
+        let token = Cocoa.pool_push()
+        let p = navigation_policy(web_view, action)
+        Cocoa.pool_pop(token)
+        p
+    }
+    provide { std.Unsafe } {
+        let invoke = std.ffi.Ptr.from_raw<u64>(handler.raw + 16).read()
+        provide { BlockCall } { BlockCall.call_with_integer(invoke, handler, policy) }
+    }
+}
+
+/// `webView:startURLSchemeTask:`.
+@c_fn("zenread_start_task")
+pub fn imp_start_task(this: Obj, cmd: ObjcSel, web_view: Obj, task: Obj) {
+    provide { Cocoa } {
+        let token = Cocoa.pool_push()
+        serve_local_file(task)
+        Cocoa.pool_pop(token)
+    }
+}
+
+/// `webView:stopURLSchemeTask:`: tasks finish as they start, so there is nothing to stop.
+@c_fn("zenread_stop_task")
+pub fn imp_stop_task(this: Obj, cmd: ObjcSel, web_view: Obj, task: Obj) {}
+
+priv extern service Imps {
+    @c_symbol("zenread_yes") fn yes() -> std.ffi.CFn<fn(Obj, ObjcSel) -> bool>
+    @c_symbol("zenread_constrain_frame") fn constrain_frame() -> std.ffi.CFn<fn(Obj, ObjcSel, move CgRect, Option<Obj>) -> CgRect>
+    @c_symbol("zenread_ignore_range") fn ignore_range() -> std.ffi.CFn<fn(Obj, ObjcSel, move NsRange) -> ()>
+    @c_symbol("zenread_did_finish_launching") fn did_finish_launching() -> std.ffi.CFn<fn(Obj, ObjcSel, Obj) -> ()>
+    @c_symbol("zenread_open_urls") fn open_urls() -> std.ffi.CFn<fn(Obj, ObjcSel, Obj, Obj) -> ()>
+    @c_symbol("zenread_toggle_view") fn toggle_view() -> std.ffi.CFn<fn(Obj, ObjcSel, Obj) -> ()>
+    @c_symbol("zenread_toggle_mode") fn toggle_mode() -> std.ffi.CFn<fn(Obj, ObjcSel, Obj) -> ()>
+    @c_symbol("zenread_mouse_entered") fn mouse_entered() -> std.ffi.CFn<fn(Obj, ObjcSel, Obj) -> ()>
+    @c_symbol("zenread_mouse_exited") fn mouse_exited() -> std.ffi.CFn<fn(Obj, ObjcSel, Obj) -> ()>
+    @c_symbol("zenread_screens_changed") fn screens_changed() -> std.ffi.CFn<fn(Obj, ObjcSel, Obj) -> ()>
+    @c_symbol("zenread_decide_policy") fn decide_policy() -> std.ffi.CFn<fn(Obj, ObjcSel, Obj, Obj, Obj) -> ()>
+    @c_symbol("zenread_start_task") fn start_task() -> std.ffi.CFn<fn(Obj, ObjcSel, Obj, Obj) -> ()>
+    @c_symbol("zenread_stop_task") fn stop_task() -> std.ffi.CFn<fn(Obj, ObjcSel, Obj, Obj) -> ()>
+}
+
+priv const RECT_TYPE: str = "{CGRect={CGPoint=dd}{CGSize=dd}}"
+
+/// Registers the app's classes and makes the objects that stand in for its delegates.
+priv fn make_kit() -> (Kit, Obj) needs { Cocoa, Imps } {
+    let yes = Imps.yes().raw()
+    let window_class = define_class(Cocoa.window_class(), "ZenreadWindow", [
+        Method { name: "canBecomeKeyWindow", imp: yes, types: "B@:" },
+        Method { name: "canBecomeMainWindow", imp: yes, types: "B@:" },
+        Method { name: "constrainFrameRect:toScreen:", imp: Imps.constrain_frame().raw(), types: "$RECT_TYPE@:$RECT_TYPE@" },
+    ], [])
+    let text_view_class = define_class(Cocoa.text_view_class(), "ZenreadTextView", [
+        Method { name: "scrollRangeToVisible:", imp: Imps.ignore_range().raw(), types: "v@:{_NSRange=QQ}" },
+    ], [])
+    let delegate_class = define_class(Cocoa.object_class(), "ZenreadAppDelegate", [
+        Method { name: "applicationDidFinishLaunching:", imp: Imps.did_finish_launching().raw(), types: "v@:@" },
+        Method { name: "application:openURLs:", imp: Imps.open_urls().raw(), types: "v@:@@" },
+    ], ["NSApplicationDelegate"])
+    let target_class = define_class(Cocoa.object_class(), "ZenreadTarget", [
+        Method { name: "toggleView:", imp: Imps.toggle_view().raw(), types: "v@:@" },
+        Method { name: "toggleMode:", imp: Imps.toggle_mode().raw(), types: "v@:@" },
+        Method { name: "mouseEntered:", imp: Imps.mouse_entered().raw(), types: "v@:@" },
+        Method { name: "mouseExited:", imp: Imps.mouse_exited().raw(), types: "v@:@" },
+        Method { name: "screensChanged:", imp: Imps.screens_changed().raw(), types: "v@:@" },
+    ], [])
+    let navigation_class = define_class(Cocoa.object_class(), "ZenreadNavigationDelegate", [
+        Method { name: "webView:decidePolicyForNavigationAction:decisionHandler:", imp: Imps.decide_policy().raw(), types: "v@:@@@?" },
+    ], ["WKNavigationDelegate"])
+    let files_class = define_class(Cocoa.object_class(), "ZenreadLocalFiles", [
+        Method { name: "webView:startURLSchemeTask:", imp: Imps.start_task().raw(), types: "v@:@@" },
+        Method { name: "webView:stopURLSchemeTask:", imp: Imps.stop_task().raw(), types: "v@:@@" },
+    ], ["WKURLSchemeHandler"])
+    let kit = Kit {
+        window_class,
+        text_view_class,
+        target: Cocoa.new(target_class),
+        web: WebHandlers { navigation: Cocoa.new(navigation_class), local_files: Cocoa.new(files_class) },
+    }
+    (kit, Cocoa.new(delegate_class))
+}
+
+// MARK: The app
+
+/// A document to show, unmodified (`document` applies the mode).
+priv struct Document {
+    priv text: str
+    priv source: Source
+}
+
+priv struct App {
+    priv options: Options
+    priv app: Obj
+    priv delegate: Obj
+    priv kit: Kit
+    priv window: Option<ReaderWindow> = .None
+    /// The display the window covers. It stays the same when displays change, so the window
+    /// returns to it after it has been gone.
+    priv display: Option<u32> = .None
+    priv pane: Option<MarkdownView> = .None
+    /// The body font at the current zoom.
+    priv font: Option<Obj> = .None
+    /// Sizes ⌘+ and ⌘- move between; the largest still fits the column on the screen.
+    priv sizes: SizeRange = SizeRange { smallest: MINIMUM_SIZE, largest: DEFAULT_SIZE }
+    /// Whether the app was active after the last event.
+    priv active: bool = false
+    priv debug: bool
+}
+
+/// Runs the app until the reader closes, and returns its exit status. `text` is the command
+/// line's file or standard input; `.None` means the clipboard, unless Finder opens a document
+/// during launch.
+pub fn run(options: Options, text: Option<str>) -> u8 needs { Cocoa, Imps, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let token = Cocoa.pool_push()
+    let ns_app = Cocoa.shared_application(Cocoa.application_class())
+    // Regular policy so the app can become active and own key focus when launched from a
+    // terminal; the Dock icon is hidden by presentation options.
+    let _ = Cocoa.set_activation_policy(ns_app, 0)
+    let (kit, delegate) = make_kit()
+    Cocoa.set_delegate(ns_app, delegate)
+    let pending: Option<Document> = .None
+    if text is .Some(t) { pending = .Some(Document { text: t.clone(), source: options.source.clone() }) }
+    let app = App { options: options.clone(), app: ns_app, delegate, kit, debug: std.sys.Env.var("ZENREAD_DEBUG") is .Some(_) }
+    let mode = Cocoa.retain(ns("kCFRunLoopDefaultMode"))
+    let forever = Cocoa.retain(Cocoa.distant_future(Cocoa.date_class()))
+    Cocoa.finish_launching(ns_app)
+    Cocoa.pool_pop(token)
+
+    // Launch finishes with `applicationDidFinishLaunching:`; documents Finder opened the app
+    // with arrive before it.
+    let launched = false
+    while !launched {
+        let turn = Cocoa.pool_push()
+        if Cocoa.next_event(ns_app, std.u64.MAX, forever, mode, true) is .Some(e) {
+            if is_ours(e) {
+                let subtype = Cocoa.event_subtype(e)
+                if subtype == EVENT_LAUNCHED { launched = true }
+                if subtype == EVENT_OPEN {
+                    if app.take_opened() is .Some(doc) {
+                        pending = .Some(doc)
+                    } else {
+                        Cocoa.pool_pop(turn)
+                        return 66 // EX_NOINPUT
+                    }
+                }
+            } else {
+                Cocoa.send_event(ns_app, e)
+            }
+        }
+        Cocoa.pool_pop(turn)
+    }
+
+    let start = Cocoa.pool_push()
+    let document: Option<Document> = match pending {
+        .Some(doc) => .Some(doc)
+        .None => {
+            let clipboard = try load(.Clipboard)
+            match clipboard {
+                .Ok(t) => .Some(Document { text: t, source: .Clipboard })
+                .Err(e) => {
+                    app.report(e.message())
+                    .None
+                }
+            }
+        }
+    }
+    let .Some(doc) = document else {
+        Cocoa.pool_pop(start)
+        return 66 // EX_NOINPUT
+    }
+    app.launch(doc)
+    Cocoa.pool_pop(start)
+
+    loop {
+        let turn = Cocoa.pool_push()
+        let quit: Option<u8> = match Cocoa.next_event(ns_app, std.u64.MAX, forever, mode, true) {
+            .Some(e) => app.dispatch(e)
+            .None => .None
+        }
+        app.after_event()
+        Cocoa.pool_pop(turn)
+        if quit is .Some(code) { break code }
+    }
+}
+
+/// Whether `e` is one of the events the app's methods post.
+priv fn is_ours(e: Obj) -> bool needs { Cocoa } {
+    Cocoa.event_type(e) == APPLICATION_DEFINED && Cocoa.event_data1(e) == EVENT_TAG
+}
+
+/// The first document Finder handed the delegate, loaded; `.None` (after reporting why) when
+/// it cannot be read.
+priv fn App.take_opened(app: App) -> Option<Document> needs { Cocoa, std.sys.Fs, std.sys.Stdio } {
+    let urls = Cocoa.associated_object(app.delegate, open_urls_key())
+    Cocoa.set_associated_object(app.delegate, open_urls_key(), .None, 1)
+    let .Some(list) = urls else { return .None }
+    let .Some(url) = Cocoa.first_object(list) else { return .None }
+    let path = text_of(Cocoa.path(url))
+    let source = Source.File(path)
+    let loaded = try load(source)
+    match loaded {
+        .Ok(text) => .Some(Document { text, source })
+        .Err(e) => {
+            app.report(e.message())
+            .None
+        }
+    }
+}
+
+priv fn App.launch(mut app: App, doc: Document) needs { Cocoa, std.sys.Stdio } {
+    app.install_menu()
+    // Hide the menu bar and Dock while we are frontmost; they come back when the pointer hits
+    // the screen edge, which is standard macOS full-screen behaviour.
+    Cocoa.set_presentation_options(app.app, 5) // autoHideMenuBar | autoHideDock
+
+    let screen = target_screen()
+    let frame = Cocoa.frame(screen)
+    let space_mode = space_mode_for(screen)
+    let window = ReaderWindow.new(app.kit.window_class, frame, space_mode)
+    Cocoa.set_window_frame(window.window, frame, true)
+    window.present()
+    let placed = Cocoa.frame(window.window)
+    app.window = .Some(window)
+    app.display = display_id(screen)
+    let center = Cocoa.default_center(Cocoa.notification_center_class())
+    Cocoa.add_observer(center, app.kit.target, sel("screensChanged:"), ns("NSApplicationDidChangeScreenParametersNotification"), .None)
+    app.font = .Some(Cocoa.retain(body_font(app.options.font_name, DEFAULT_SIZE)))
+    app.sizes = zoom_sizes(frame.size.width)
+    app.show(doc)
+
+    // Terminals do not always yield activation to a process they spawned, so ask both ways.
+    // The window floats while we are active (see `after_event`) so it covers the terminal
+    // even if activation is delayed.
+    Cocoa.activate_ignoring_other_apps(app.app, true)
+    let _ = Cocoa.activate_with_options(Cocoa.current_application(Cocoa.running_application_class()), 0)
+    if app.debug {
+        warn("screen ${show_rect(frame)} window ${show_rect(placed)} space $space_mode")
+    }
+}
+
+/// Puts `doc` in the window, replacing what it showed, at the current zoom.
+priv fn App.show(mut app: App, doc: Document) needs { Cocoa } {
+    let .Some(window) = app.window else { return }
+    let .Some(font) = app.font else { return }
+    let size = Cocoa.frame(window.window).size
+    // Relative links and images resolve against the file's directory; for stdin and the
+    // clipboard, against the working directory.
+    let directory = match doc.source {
+        .File(path) => text_of(Cocoa.path(Cocoa.deleting_last_path_component(Cocoa.file_url(Cocoa.url_class(), ns(path)))))
+        _ => text_of(.Some(Cocoa.current_directory_path(Cocoa.default_file_manager(Cocoa.file_manager_class()))))
+    }
+    let pane = MarkdownView.new(app.kit, rect(0.0, 0.0, size.width, size.height), doc.text, app.options.mode, font, directory)
+    let old: Option<Obj> = match app.pane {
+        .Some(p) => .Some(p.view)
+        .None => .None
+    }
+    window.show_view(pane.view, old)
+    if app.pane is .Some(p) { p.close() }
+    Cocoa.set_title(window.window, ns(doc.source.display_name()))
+    let _ = Cocoa.make_first_responder(window.window, .Some(pane.focus_view()))
+    pane.scroll_to_top()
+    app.pane = .Some(pane)
+}
+
+/// Reports a document that cannot be shown: on stderr, and in an alert when there is no
+/// terminal to read it, as when Finder or the Dock started the app.
+priv fn App.report(app: App, message: str) needs { Cocoa, std.sys.Stdio } {
+    warn(message)
+    if std.sys.Stdio.is_tty(2) { return }
+    Cocoa.activate(app.app)
+    let alert = Cocoa.autorelease(Cocoa.new(Cocoa.alert_class()))
+    let bytes: [u8] = message
+    let sentence = std.bytes.Bytes.with_capacity(bytes.len() + 1)
+    for i in 0..bytes.len() {
+        sentence.push_byte(if i == 0 { std.text.ascii_upper(bytes[0]) } else { bytes[i] })
+    }
+    sentence.push_byte('.')
+    Cocoa.set_message_text(alert, ns(sentence.to_str() ?? message))
+    let _ = Cocoa.run_modal(alert)
+}
+
+/// The screen the pointer is on, which is where the user is looking when they hit return in
+/// the terminal; falls back to the main screen.
+priv fn target_screen() -> Obj needs { Cocoa } {
+    let mouse = Cocoa.mouse_location(Cocoa.event_class())
+    let screens = Cocoa.screens(Cocoa.screen_class())
+    for i in 0..Cocoa.count(screens) {
+        let s = Cocoa.object_at(screens, i)
+        let f = Cocoa.frame(s)
+        if mouse.x >= f.origin.x && mouse.x < f.origin.x + f.size.width && mouse.y >= f.origin.y && mouse.y < f.origin.y + f.size.height { return s }
+    }
+    Cocoa.main_screen(Cocoa.screen_class()) ?? Cocoa.object_at(screens, 0)
+}
+
+/// Covers the window's display again after displays change. AppKit leaves the window's frame
+/// as it was, which no longer matches the display after a change of resolution, and lands
+/// part on one display and part on another, or on none, when the arrangement or the main
+/// display changes (closing a laptop's lid makes the external display main). While the
+/// window's display is gone, the window covers the main display. A window in its own
+/// full-screen Space is left to AppKit, which keeps that Space on its display.
+priv fn App.refit(mut app: App) needs { Cocoa, std.sys.Stdio } {
+    let .Some(window) = app.window else { return }
+    if (Cocoa.style_mask(window.window) & FULL_SCREEN_STYLE) != 0 { return }
+    let home: Option<Obj> = match app.display {
+        .Some(id) => screen_for_display(id)
+        .None => .None
+    }
+    // The first screen is the main display; `mainScreen` is whichever has keyboard focus.
+    let screens = Cocoa.screens(Cocoa.screen_class())
+    if home is .None && Cocoa.count(screens) == 0 { return }
+    let screen = home ?? Cocoa.object_at(screens, 0)
+    let frame = Cocoa.frame(screen)
+    let was = Cocoa.frame(window.window)
+    if app.debug { warn("screens changed: screen ${show_rect(frame)} window ${show_rect(was)}") }
+    if was == frame { return }
+    Cocoa.set_window_frame(window.window, frame, true)
+    // The largest size is the one whose column fits this display; zooming by nothing brings
+    // the text within the new range.
+    app.sizes = zoom_sizes(frame.size.width)
+    app.zoom(0.0)
+}
+
+/// `NSWindowStyleMaskFullScreen`.
+priv const FULL_SCREEN_STYLE: u64 = 1 << 14
+
+priv fn show_rect(r: CgRect) -> str {
+    "(${r.origin.x}, ${r.origin.y}, ${r.size.width}, ${r.size.height})"
+}
+
+// MARK: Events
+
+/// Handles one event; returns the exit status when the reader should close.
+priv fn App.dispatch(mut app: App, e: Obj) -> Option<u8> needs { Cocoa, std.sys.Fs, std.sys.Stdio } {
+    if is_ours(e) {
+        let subtype = Cocoa.event_subtype(e)
+        if subtype == EVENT_OPEN {
+            // A document opened while running replaces the one on screen.
+            if app.take_opened() is .Some(doc) { app.show(doc) }
+        } else if subtype == EVENT_SCREENS_CHANGED {
+            app.refit()
+        } else if std.mem.take(mut app.pane) is .Some(pane) {
+            if subtype == EVENT_TOGGLE_VIEW { pane.toggle_view() }
+            if subtype == EVENT_TOGGLE_MODE { pane.toggle_mode() }
+            if subtype == EVENT_CORNER_ENTERED { pane.set_near_corner(true) }
+            if subtype == EVENT_CORNER_EXITED { pane.set_near_corner(false) }
+            app.pane = .Some(pane)
+        }
+        return .None
+    }
+    // Intercept key presses before the text view sees them so that navigation keys scroll
+    // instead of moving an invisible caret.
+    if Cocoa.event_type(e) == KEY_DOWN && app.window is .Some(w) && Cocoa.is_key_window(w.window) {
+        match app.handle_key(e) {
+            .Quit => return .Some(0)
+            .Handled => return .None
+            .Pass => {}
+        }
+    }
+    Cocoa.send_event(app.app, e)
+    Cocoa.update_windows(app.app)
+    .None
+}
+
+@derive(Copy, Eq)
+priv enum KeyResult {
+    Handled
+    Pass
+    Quit
+}
+
+priv fn App.handle_key(mut app: App, e: Obj) -> KeyResult needs { Cocoa, std.sys.Stdio } {
+    let flags = Cocoa.modifier_flags(e) & DEVICE_INDEPENDENT
+    let chars = text_of(Cocoa.characters_ignoring_modifiers(e))
+    let key = Cocoa.key_code(e)
+
+    // Escape dismisses (HIG: Esc cancels / exits full screen). ⌘W and ⌘Q are the standard
+    // close/quit shortcuts.
+    if key == 53 { return .Quit }
+    if flags == COMMAND && (chars == "w" || chars == "q") { return .Quit }
+    // ⌘+ (also ⌘= unshifted, and keypad +) and ⌘- zoom.
+    if (flags & ~(SHIFT | NUMERIC_PAD)) == COMMAND {
+        if chars == "+" || chars == "=" {
+            app.zoom(ZOOM_STEP)
+            return .Handled
+        }
+        if chars == "-" {
+            app.zoom(-ZOOM_STEP)
+            return .Handled
+        }
+    }
+    // Leave other ⌘ shortcuts (copy, select all) to the menu, except the ⌘↑/⌘↓ and ⌘j/⌘k
+    // jump-to-end combinations the reader handles.
+    let arrow = key == 125 || key == 126
+    if (flags & COMMAND) != 0 && !arrow && !(chars == "j" || chars == "k") { return .Pass }
+    let .Some(command) = scroll_command(key, chars, flags) else { return .Pass }
+    let .Some(pane) = app.pane else { return .Pass }
+    pane.scroll_by(command)
+    .Handled
+}
+
+/// Changes the body size by `delta` points, within `sizes`.
+priv fn App.zoom(mut app: App, delta: f64) needs { Cocoa, std.sys.Stdio } {
+    let .Some(font) = app.font else { return }
+    let current = Cocoa.point_size(font)
+    let target = std.f64.min(std.f64.max(current + delta, app.sizes.smallest), app.sizes.largest)
+    if target == current { return }
+    let .Some(zoomed) = resized(font, target) else { return }
+    Cocoa.release(font)
+    app.font = .Some(Cocoa.retain(zoomed))
+    if std.mem.take(mut app.pane) is .Some(pane) {
+        pane.set_font(zoomed)
+        app.pane = .Some(pane)
+    }
+    if app.debug { warn("zoom ${target}pt, range ${app.sizes.smallest}...${app.sizes.largest}") }
+}
+
+/// Runs after every event. The window floats above other windows only while the app is
+/// frontmost, so the reader covers everything when in use but ⌘-Tab to another app still
+/// puts it behind. And the views follow the window's size.
+priv fn App.after_event(mut app: App) needs { Cocoa } {
+    let .Some(window) = app.window else { return }
+    let active = Cocoa.is_active(app.app)
+    if active != app.active {
+        app.active = active
+        Cocoa.set_level(window.window, if active { 3 } else { 0 }) // floating, normal
+    }
+    if std.mem.take(mut app.pane) is .Some(pane) {
+        pane.fit()
+        app.pane = .Some(pane)
+    }
+}
+
+/// A minimal menu so ⌘C / ⌘A work on selected text and Quit is reachable from the
+/// auto-hidden menu bar.
+priv fn App.install_menu(app: App) needs { Cocoa } {
+    let main = Cocoa.autorelease(Cocoa.new(Cocoa.menu_class()))
+    // The bundle's name in the app; the process name when run straight from `blood run`.
+    let bundle_name = text_of(Cocoa.info_dictionary_value(Cocoa.main_bundle(Cocoa.bundle_class()), ns("CFBundleName")))
+    let name = if bundle_name.is_empty() { text_of(.Some(Cocoa.process_name(Cocoa.process_info(Cocoa.process_info_class())))) } else { bundle_name }
+
+    let app_item = Cocoa.autorelease(Cocoa.new(Cocoa.menu_item_class()))
+    let app_menu = Cocoa.autorelease(Cocoa.new(Cocoa.menu_class()))
+    let _ = Cocoa.add_menu_item_titled(app_menu, ns("Quit $name"), sel("terminate:"), ns("q"))
+    Cocoa.set_submenu(app_item, app_menu)
+    Cocoa.add_menu_item(main, app_item)
+
+    let edit_item = Cocoa.autorelease(Cocoa.new(Cocoa.menu_item_class()))
+    let edit_menu = Cocoa.autorelease(Cocoa.init_menu(Cocoa.alloc(Cocoa.menu_class()), ns("Edit")))
+    let _ = Cocoa.add_menu_item_titled(edit_menu, ns("Copy"), sel("copy:"), ns("c"))
+    let _ = Cocoa.add_menu_item_titled(edit_menu, ns("Select All"), sel("selectAll:"), ns("a"))
+    Cocoa.set_submenu(edit_item, edit_menu)
+    Cocoa.add_menu_item(main, edit_item)
+
+    Cocoa.set_main_menu(app.app, main)
+}

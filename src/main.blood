@@ -1,0 +1,49 @@
+namespace zenread
+
+/// Writes "zenread: message" to stderr.
+pub fn warn(message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("zenread: $message")
+}
+
+/// Entry point. Parse arguments and load the text before touching AppKit so that errors
+/// surface on the terminal instead of in a half-launched app.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    let parsed: Option<Invocation> = try {
+        .Some(Options.parse(args)?)
+    } catch {
+        UsageError { message } => {
+            warn("$message\n\n$USAGE")
+            .None
+        }
+    }
+    let .Some(invocation) = parsed else { return 64 } // EX_USAGE
+    let .Read(options) = invocation else {
+        let written = try {
+            std.sys.Stdio.write_out("$USAGE\n")?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        return if written { 0 } else { 74 } // EX_IOERR: standard output is closed
+    }
+    provide { Cocoa, Imps } {
+        // A file or standard input loads now, so its errors reach the terminal before the
+        // app starts. The clipboard waits for launch to finish: when Finder or `open` starts
+        // the app with a document, the document arrives during launch and is shown instead.
+        let text: Option<str> = .None
+        if options.source != .Clipboard {
+            let token = Cocoa.pool_push()
+            let loaded: Result<str, LoadError> = try load(options.source)
+            Cocoa.pool_pop(token)
+            match loaded {
+                .Ok(t) => text = .Some(t)
+                .Err(e) => {
+                    warn(e.message())
+                    return 66 // EX_NOINPUT
+                }
+            }
+        }
+        run(options, text)
+    }
+}

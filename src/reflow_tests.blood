@@ -1,0 +1,22 @@
+namespace zenread
+
+test "hard-wrapped paragraphs are joined, structure keeps its breaks" {
+    let wrapped = "One line of a paragraph\nthat an editor wrapped.\n\n- a list item\n- another\n\n    indented code\n    stays put\n# Heading\nCRLF lines\r\nare joined too."
+    assert reflow(wrapped) == "One line of a paragraph that an editor wrapped.\n\n- a list item\n- another\n\n    indented code\n    stays put\n# Heading\nCRLF lines are joined too."
+}
+
+test "text with a long line or no multi-line block is left alone" {
+    let long_line = std.text.repeat("word ", 30)
+    let text = "short\nlines\n$long_line"
+    assert reflow(text) == text
+    assert reflow("one line\n\nanother\n") == "one line\n\nanother\n"
+    assert reflow("a\r\nb") == "a b"
+}
+
+test "numbered items and rules are structural" {
+    assert is_structural("12) twelve")
+    assert is_structural("3. three")
+    assert is_structural("---")
+    assert !is_structural("1999 was a year")
+    assert !is_structural("--")
+}

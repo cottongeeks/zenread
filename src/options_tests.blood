@@ -1,0 +1,81 @@
+namespace zenread
+
+/// The parsed options; `.None` for help or a usage error.
+priv fn read(args: Vec<str>) -> Option<Options> {
+    match Options.parse(args) catch { UsageError { .. } => Invocation.Help } {
+        .Read(options) => .Some(options)
+        .Help => .None
+    }
+}
+
+priv fn source_of(args: Vec<str>) -> Option<Source> {
+    match read(args) {
+        .Some(options) => .Some(options.source)
+        .None => .None
+    }
+}
+
+priv fn mode_of(args: Vec<str>) -> Option<TextMode> {
+    match read(args) {
+        .Some(options) => .Some(options.mode)
+        .None => .None
+    }
+}
+
+priv fn usage_error(args: Vec<str>) -> str {
+    try {
+        let _ = Options.parse(args)?
+        ""
+    } catch {
+        UsageError { message } => message
+    }
+}
+
+test "source comes from a file, stdin or the clipboard" {
+    assert source_of([]) == .Some(.Clipboard)
+    assert source_of(["--plain"]) == .Some(.Clipboard)
+    assert source_of(["-"]) == .Some(.StandardInput)
+    assert source_of(["notes.txt"]) == .Some(.File("notes.txt"))
+    // After "--" a leading dash is a file name, but "-" still means stdin, as in cat.
+    assert source_of(["--", "-notes.txt"]) == .Some(.File("-notes.txt"))
+    assert source_of(["--", "-"]) == .Some(.StandardInput)
+    assert mode_of(["--", "--plain"]) == .Some(.Markdown)
+}
+
+test "markdown unless plain" {
+    assert mode_of([]) == .Some(.Markdown)
+    assert mode_of(["-"]) == .Some(.Markdown)
+    assert mode_of(["notes.txt"]) == .Some(.Markdown)
+    assert mode_of(["--plain"]) == .Some(.Plain)
+    assert mode_of(["a.md", "--plain"]) == .Some(.Plain)
+}
+
+test "font is parsed" {
+    let font = read(["--font", "Charter"])
+    assert font is .Some(_)
+    if font is .Some(options) { assert options.font_name == .Some("Charter") }
+    let plain = read([])
+    if plain is .Some(options) { assert options.font_name is .None }
+}
+
+test "help wins over later errors" {
+    assert usage_error(["-h", "--bogus"]) == ""
+    assert read(["-h", "--bogus"]) is .None
+    assert read(["a.txt", "--help"]) is .None
+}
+
+test "invalid arguments are rejected" {
+    assert usage_error(["a", "b"]) == "only one file may be given"
+    assert usage_error(["-", "a"]) == "only one file may be given"
+    assert usage_error(["--", "a", "b"]) == "only one file may be given"
+    assert usage_error(["--font"]) == "--font requires a value"
+    assert usage_error(["-x"]) == "unknown option -x"
+}
+
+test "window title names the file or the source" {
+    assert Source.File("/tmp/notes.md").display_name() == "notes.md"
+    assert Source.File("notes.md").display_name() == "notes.md"
+    assert Source.File("/tmp/dir/").display_name() == "dir"
+    assert Source.StandardInput.display_name() == "Standard Input"
+    assert Source.Clipboard.display_name() == "Clipboard"
+}

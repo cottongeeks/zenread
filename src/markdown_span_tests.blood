@@ -1,0 +1,121 @@
+namespace zenread
+
+/// A span as its role and the exact source text it covers, so fixtures read like Markdown.
+@derive(Eq, Show)
+priv struct Paint {
+    priv role: MarkdownRole
+    priv text: str
+}
+
+/// The paint list of an ASCII `source`, whose UTF-16 offsets are its byte offsets.
+priv fn paints(source: str) -> Vec<Paint> {
+    let bytes: [u8] = source
+    let out: Vec<Paint> = []
+    for s in markdown_spans(source) {
+        out.push(Paint { role: s.role, text: std.text.from_utf8_lossy(bytes[s.location..s.location + s.length]) })
+    }
+    out
+}
+
+priv fn d(text: str) -> Paint { Paint { role: .Delimiter, text: text.clone() } }
+priv fn at(role: MarkdownRole, text: str) -> Paint { Paint { role, text: text.clone() } }
+
+/// Every span is non-empty and inside the source.
+priv fn in_bounds(source: str) -> bool {
+    let units: u64 = 0
+    let bytes: [u8] = source
+    for b in bytes {
+        if b >= 0xF0 { units += 2 } else if (b & 0xC0) != 0x80 { units += 1 }
+    }
+    markdown_spans(source).all({ s => s.length > 0 && s.location + s.length <= units })
+}
+
+test "inline spans: emphasis, strong, strikethrough and code" {
+    assert paints("Just words.\n") == []
+    assert paints("a *b* c") == [at(.Emphasis, "*b*"), d("*"), d("*")]
+    assert paints("**a *b* c**") == [at(.Strong, "**a *b* c**"), at(.Emphasis, "*b*"), d("*"), d("*"), d("**"), d("**")]
+    assert paints("_a_ __b__") == [at(.Emphasis, "_a_"), d("_"), d("_"), at(.Strong, "__b__"), d("__"), d("__")]
+    assert paints("~~gone~~") == [at(.Strikethrough, "~~gone~~"), d("~~"), d("~~")]
+    assert paints("use `x` and ``a ` b``") == [at(.InlineCode, "`x`"), d("`"), d("`"), at(.InlineCode, "``a ` b``"), d("``"), d("``")]
+    assert paints("***a***") == [at(.Emphasis, "***a***"), at(.Strong, "**a**"), d("**"), d("**"), d("*"), d("*")]
+    assert paints("snake_case_name and 2 * 3 * 4") == []
+    assert paints("2*3*4") == [at(.Emphasis, "*3*"), d("*"), d("*")]
+    assert paints("\\*not\\* emphasis") == []
+}
+
+test "inline spans: links, references, autolinks and images" {
+    assert paints("see [link](http://x.y) end") == [at(.Link, "[link](http://x.y)"), d("["), d("]("), at(.LinkDestination, "http://x.y"), d(")")]
+    assert paints("[*a*](u)") == [at(.Link, "[*a*](u)"), at(.Emphasis, "*a*"), d("*"), d("*"), d("["), d("]("), at(.LinkDestination, "u"), d(")")]
+    assert paints("[a][r] <http://x.y>\n\n[r]: http://z\n") == [at(.Link, "[a][r]"), d("["), d("][r]"), at(.Link, "<http://x.y>"), d("<"), d(">")]
+    assert paints("![alt](a.png)") == [at(.Link, "![alt](a.png)"), d("!["), d("]("), at(.LinkDestination, "a.png"), d(")")]
+    assert paints("[undefined] and [x](y \"title\")") == [at(.Link, "[x](y \"title\")"), d("["), d("]("), at(.LinkDestination, "y \"title\""), d(")")]
+    assert paints("go to www.example.com/a. Or (https://x.y/z).") == [at(.Link, "www.example.com/a"), at(.Link, "https://x.y/z")]
+    assert paints("`[a](b)` <b>*c*</b>") == [at(.InlineCode, "`[a](b)`"), d("`"), d("`"), at(.Emphasis, "*c*"), d("*"), d("*")]
+}
+
+test "headings take their markers, closing hashes and underlines" {
+    assert paints("## Title ##\n") == [at(.Heading(2), "## Title ##"), d("## "), d(" ##")]
+    assert paints("# A *b*") == [at(.Heading(1), "# A *b*"), at(.Emphasis, "*b*"), d("*"), d("*"), d("# ")]
+    assert paints("#\n") == [at(.Heading(1), "#"), d("#")]
+    assert paints("Title\n=====\nNext\n") == [at(.Heading(1), "Title\n====="), d("=====")]
+    assert paints("Title\n---\n\nNext\n") == [at(.Heading(2), "Title\n---"), d("---")]
+    assert paints("# T\r\n\r\n*x*\r\n") == [at(.Heading(1), "# T"), d("# "), at(.Emphasis, "*x*"), d("*"), d("*")]
+}
+
+test "list markers follow their items" {
+    assert paints("- one\n- two\n") == [at(.ListMarker, "- "), at(.ListMarker, "- ")]
+    assert paints("1. a\n10. b\n") == [at(.ListMarker, "1. "), at(.ListMarker, "10. ")]
+    assert paints("- [ ] task\n") == [at(.ListMarker, "- [ ] ")]
+    assert paints("- item\n  with *emph*\n") == [at(.Emphasis, "*emph*"), d("*"), d("*"), at(.ListMarker, "- ")]
+    assert paints("- lazy continuation\nwith *lazy* emphasis\n") == [at(.Emphasis, "*lazy*"), d("*"), d("*"), at(.ListMarker, "- ")]
+    assert paints("a\n   b *c*") == [at(.Emphasis, "*c*"), d("*"), d("*")]
+    // The inner item's marker is painted first, when the inner item ends.
+    let nested = markdown_spans("- a\n  - b\n")
+    assert nested.len() == 2
+    assert nested.all({ s => s.role == .ListMarker })
+    assert nested[0].location == 6 && nested[1].location == 0
+}
+
+test "block quotes dim each line's markers" {
+    assert paints("> a\n> b *c*") == [at(.BlockQuote, "> a\n> b *c*"), at(.Emphasis, "*c*"), d("*"), d("*"), d(">"), d(">")]
+    assert paints("> > a") == [at(.BlockQuote, "> > a"), at(.BlockQuote, "> a"), d(">"), d("> >")]
+    assert paints("> a\nlazy *x*") == [at(.BlockQuote, "> a\nlazy *x*"), at(.Emphasis, "*x*"), d("*"), d("*"), d(">")]
+}
+
+test "code blocks, fences and rules" {
+    assert paints("```swift\nlet x = 1\n```\n") == [at(.CodeBlock, "```swift\nlet x = 1\n```"), d("```swift"), d("```")]
+    assert paints("~~~\ncode") == [at(.CodeBlock, "~~~\ncode"), d("~~~")]
+    assert paints("> ```\n> x\n> ```") == [at(.BlockQuote, "> ```\n> x\n> ```"), at(.CodeBlock, "```\n> x\n> ```"), d("```"), d("> ```"), d(">"), d(">"), d(">")]
+    assert paints("> ```\n> x\nAfter\n") == [at(.BlockQuote, "> ```\n> x"), at(.CodeBlock, "```\n> x"), d("```"), d(">"), d(">")]
+    assert paints("    let x = 1\n") == [at(.CodeBlock, "let x = 1")]
+    assert paints("    code\n") == [at(.CodeBlock, "code")]
+    assert paints("a\n\n***\n") == [at(.ThematicBreak, "***")]
+}
+
+test "table cells get inline spans" {
+    assert paints("| a | *b* |\n|---|---|\n| c | `d` |\n") == [at(.Emphasis, "*b*"), d("*"), d("*"), at(.InlineCode, "`d`"), d("`"), d("`")]
+}
+
+test "UTF-8 offsets become UTF-16 ranges" {
+    let first = markdown_spans("é 🎉 *x*")[0]
+    assert first.location == 5 && first.length == 3
+    assert markdown_spans("e\u{301} *x*")[0].location == 3
+}
+
+test "hostile inputs stay in bounds" {
+    assert in_bounds("\0*a*")
+    assert in_bounds("a\rb *c*")
+    assert in_bounds("-\tx\n\t*y*")
+    assert in_bounds("*")
+    assert in_bounds("[a")
+    assert in_bounds("`")
+    assert in_bounds("[^1]: note\n\n[a]: <")
+    let deep = std.text.repeat("> ", 200)
+    deep.push("deep")
+    assert in_bounds(deep)
+    let piles = std.text.repeat("- ", 50)
+    piles.push("x\n")
+    piles.push(std.text.repeat("[", 100))
+    piles.push(std.text.repeat("*", 101))
+    assert in_bounds(piles)
+}

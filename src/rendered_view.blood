@@ -1,0 +1,249 @@
+namespace zenread
+
+/// Markdown rendered to HTML (GitHub Flavored Markdown) in a transparent web view, styled to
+/// match the source view's typography and colours.
+@derive(Copy)
+pub struct RenderedView {
+    pub web: Obj
+    /// One-line scroll step in CSS pixels, which `pageZoom` does not change.
+    priv line_step: f64
+    /// The body size the page is written for; `set_font` zooms the page relative to it.
+    priv page_size: f64
+}
+
+/// The objects every web view shares: the delegate that keeps link clicks from replacing the
+/// document, and the handler that serves local files.
+@derive(Copy)
+pub struct WebHandlers {
+    pub navigation: Obj
+    pub local_files: Obj
+}
+
+/// Relative links and images resolve against `directory`.
+pub fn RenderedView.new(handlers: WebHandlers, frame: CgRect, markdown: str, font: Obj, directory: str) -> RenderedView needs { Cocoa } {
+    let configuration = Cocoa.autorelease(Cocoa.new(Cocoa.web_view_configuration_class()))
+    // The page needs no scripts of its own; the app's evaluateJavaScript calls still run.
+    Cocoa.set_allows_content_javascript(Cocoa.default_webpage_preferences(configuration), false)
+    // A reader has nothing to rewrite, so no Writing Tools or Summarize in the context menu.
+    // It does not stop the button on selected text; disable_selection_updates does.
+    Cocoa.set_writing_tools_behavior(configuration, -1)
+    disable_selection_updates(Cocoa.preferences(configuration))
+    Cocoa.set_url_scheme_handler(configuration, handlers.local_files, ns(LOCAL_FILES_SCHEME))
+    let web = Cocoa.init_web_view(Cocoa.alloc(Cocoa.web_view_class()), frame, configuration)
+    // Let the blurred backdrop show through.
+    Cocoa.set_value_for_key(web, Cocoa.number_with_bool(Cocoa.number_class(), false), ns("drawsBackground"))
+    Cocoa.set_under_page_background_color(web, Cocoa.clear_color(Cocoa.color_class()))
+    Cocoa.set_navigation_delegate(web, handlers.navigation)
+    let size = Cocoa.point_size(font)
+    let html = page(markdown_html(markdown), css_family(font), size)
+    let _ = Cocoa.load_html_string(web, ns(html), local_files_url(directory))
+    RenderedView { web, line_step: size * LEADING, page_size: size }
+}
+
+pub fn RenderedView.scroll_by(v: RenderedView, command: ScrollCommand) needs { Cocoa } {
+    // Scripts measure in CSS pixels, each `pageZoom` points.
+    let page = Cocoa.bounds(v.web).size.height * PAGE_FRACTION / Cocoa.page_zoom(v.web)
+    let script = match command {
+        .PageDown => "window.scrollBy({top: ${css_number(page)}, behavior: 'smooth'})"
+        .PageUp => "window.scrollBy({top: ${css_number(-page)}, behavior: 'smooth'})"
+        .LineDown => "window.scrollBy({top: ${css_number(v.line_step)}, behavior: 'smooth'})"
+        .LineUp => "window.scrollBy({top: ${css_number(-v.line_step)}, behavior: 'smooth'})"
+        .Top => "window.scrollTo({top: 0, behavior: 'smooth'})"
+        .Bottom => "window.scrollTo({top: document.body.scrollHeight, behavior: 'smooth'})"
+    }
+    Cocoa.evaluate_javascript(v.web, ns(script), .None)
+}
+
+pub fn RenderedView.scroll_to_top(v: RenderedView) needs { Cocoa } {
+    Cocoa.evaluate_javascript(v.web, ns("window.scrollTo(0, 0)"), .None)
+}
+
+/// Page zoom scales the text, the column and its margins together, the way browser zoom does;
+/// the column still never grows past the window.
+pub fn RenderedView.set_font(v: RenderedView, font: Obj) needs { Cocoa } {
+    Cocoa.set_page_zoom(v.web, Cocoa.point_size(font) / v.page_size)
+}
+
+// MARK: Links
+
+/// `WKNavigationActionPolicy`.
+priv const POLICY_CANCEL: i64 = 0
+priv const POLICY_ALLOW: i64 = 1
+
+/// In-page links (footnotes) navigate within the page; every other link opens in the default
+/// app instead of replacing the document.
+pub fn navigation_policy(web_view: Obj, action: Obj) -> i64 needs { Cocoa } {
+    if Cocoa.navigation_type(action) != 0 { return POLICY_ALLOW } // not a link click
+    let .Some(url) = Cocoa.url(Cocoa.request(action)) else { return POLICY_ALLOW }
+    if Cocoa.url(web_view) is .Some(current) {
+        if without_fragment(url) is .Some(a) && without_fragment(current) is .Some(b) && Cocoa.is_equal(a, b) { return POLICY_ALLOW }
+    }
+    let _ = Cocoa.open_url(Cocoa.shared_workspace(Cocoa.workspace_class()), local_file_url(url) ?? url)
+    POLICY_CANCEL
+}
+
+priv fn without_fragment(url: Obj) -> Option<Obj> needs { Cocoa } {
+    let .Some(components) = Cocoa.components_with_url(Cocoa.url_components_class(), url, true) else { return .None }
+    Cocoa.set_fragment(components, .None)
+    Cocoa.url(components)
+}
+
+// MARK: Selection
+
+/// AppKit puts the Writing Tools button on any selection a web view reports to it, whatever
+/// `writingToolsBehavior` says (it only asks text views). The reports exist for text input,
+/// which a read-only page takes none of, so turn them off with WebKit's internal
+/// TextInputClientSelectionUpdatesEnabled feature where it exists. Selecting and copying are
+/// unaffected.
+priv fn disable_selection_updates(preferences: Obj) needs { Cocoa } {
+    let prefs_class = Cocoa.wk_preferences_class()
+    if !Cocoa.responds_to(preferences, sel("_setEnabled:forFeature:")) || !Cocoa.class_responds_to(prefs_class, sel("_features")) { return }
+    let .Some(features) = Cocoa.wk_features(prefs_class) else { return }
+    for i in 0..Cocoa.count(features) {
+        let feature = Cocoa.object_at(features, i)
+        if text_of(Cocoa.value_for_key(feature, ns("key"))) == "TextInputClientSelectionUpdatesEnabled" {
+            Cocoa.wk_set_feature_enabled(preferences, false, feature)
+            return
+        }
+    }
+}
+
+// MARK: Page
+
+/// CSS `font-family` for `font`. New York's family name is private, and `ui-serif` is how
+/// WebKit names it.
+priv fn css_family(font: Obj) -> str needs { Cocoa } {
+    let fallbacks = "ui-serif, Charter, Georgia, serif"
+    let family = text_of(Cocoa.family_name(font))
+    if family.is_empty() || family.starts_with(".") { return fallbacks }
+    "\"$family\", $fallbacks"
+}
+
+/// `x` as CSS writes it: the shortest decimal that reads back as `x`.
+priv fn css_number(x: f64) -> str {
+    let s = ""
+    std.text.push_f64_shortest(mut s, x)
+    s
+}
+
+/// The whole page for `body` set in `family` at `size` points. The colours mirror the
+/// Markdown theme in `typography.blood`.
+pub fn page(body: str, family: str, size: f64) -> str {
+    let px = css_number(size)
+    let column = css_number(measure(size))
+    let margin = css_number(MARGIN)
+    """
+    <!DOCTYPE html>
+    <html><head><meta charset="utf-8">
+    <style>
+    :root { color-scheme: dark; }
+    html, body { background: transparent; margin: 0; }
+    body {
+        font-family: $family; font-size: ${px}px; line-height: ${css_number(LEADING)};
+        color: rgb(219 219 219); max-width: ${column}px; margin: 0 auto;
+        padding: 12vh ${margin}px 20vh; overflow-wrap: break-word;
+        font-kerning: normal; font-variant-ligatures: common-ligatures;
+    }
+    ::selection { background: rgb(255 255 255 / 0.18); }
+    p, ul, ol, blockquote, pre, table, hr, details { margin: 0 0 0.9em; }
+    h1, h2, h3, h4, h5, h6 {
+        color: rgb(245 209 153); font-weight: bold; line-height: 1.3; margin: 1.4em 0 0.5em;
+    }
+    body > :first-child { margin-top: 0; }
+    h1 { font-size: 1.5em; } h2 { font-size: 1.3em; } h3 { font-size: 1.15em; }
+    h4, h5, h6 { font-size: 1em; }
+    em { color: rgb(219 204 245); }
+    strong { color: rgb(247 247 247); }
+    del { color: rgb(153 153 153); }
+    a { color: rgb(135 191 255); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code, pre {
+        font-family: ui-monospace, Menlo, monospace; font-size: ${css_number(CODE_SCALE)}em;
+        color: rgb(168 222 179); background: rgb(255 255 255 / 0.06); border-radius: 4px;
+    }
+    code { padding: 0.1em 0.3em; }
+    pre { padding: 0.8em 1em; overflow-x: auto; line-height: 1.45; }
+    pre code { font-size: 1em; padding: 0; background: none; }
+    blockquote {
+        color: rgb(179 194 209); margin-left: 0; padding-left: 1em;
+        border-left: 3px solid rgb(255 255 255 / 0.15);
+    }
+    ul, ol { padding-left: 1.6em; }
+    li::marker { color: rgb(242 173 107); }
+    li > p { margin: 0 0 0.4em; }
+    li:has(> input[type=checkbox]) { list-style: none; margin-left: -1.4em; }
+    input[type=checkbox] { accent-color: rgb(242 173 107); margin: 0 0.4em 0 0; }
+    hr { border: none; border-top: 1px solid rgb(115 115 115); margin: 1.6em 0; }
+    table { border-collapse: collapse; display: block; overflow-x: auto; }
+    th, td { border: 1px solid rgb(255 255 255 / 0.15); padding: 0.3em 0.7em; }
+    th { color: rgb(247 247 247); background: rgb(255 255 255 / 0.04); }
+    img { max-width: 100%; }
+    .footnotes { font-size: 0.85em; color: rgb(180 180 180); }
+    </style></head>
+    <body>
+    $body
+    </body></html>
+    """
+}
+
+// MARK: Local files
+
+/// Local files are served to the page under a private scheme. A page loaded with
+/// `loadHTMLString` gets no reliable read access to `file:` URLs, so relative images would
+/// not load; this scheme reads them on the app's behalf.
+pub const LOCAL_FILES_SCHEME: str = "reader-file"
+
+/// `directory` as a base URL under the scheme, ending in "/" so relative paths resolve inside
+/// it.
+priv fn local_files_url(directory: str) -> Option<Obj> needs { Cocoa } {
+    let standardized = Cocoa.standardized_url(Cocoa.file_url(Cocoa.url_class(), ns(directory)))
+    let path = text_of(Cocoa.path(standardized))
+    let components = Cocoa.autorelease(Cocoa.new(Cocoa.url_components_class()))
+    Cocoa.set_scheme(components, ns(LOCAL_FILES_SCHEME))
+    Cocoa.set_host(components, ns("local"))
+    Cocoa.set_path(components, ns(if path.ends_with("/") { path } else { "$path/" }))
+    Cocoa.url(components)
+}
+
+/// The file a URL under the scheme names; `.None` for any other URL.
+priv fn local_file_url(url: Obj) -> Option<Obj> needs { Cocoa } {
+    if text_of(Cocoa.scheme(url)) != LOCAL_FILES_SCHEME { return .None }
+    let .Some(path) = Cocoa.path(url) else { return .None }
+    .Some(Cocoa.file_url(Cocoa.url_class(), path))
+}
+
+/// Answers a scheme task with the file it names, or fails it when the file cannot be read.
+pub fn serve_local_file(task: Obj) needs { Cocoa } {
+    let request_url = Cocoa.url(Cocoa.request(task))
+    let file: Option<Obj> = match request_url {
+        .Some(u) => local_file_url(u)
+        .None => .None
+    }
+    let data: Option<Obj> = match file {
+        .Some(f) => match Cocoa.path(f) {
+            .Some(p) => Cocoa.data_with_contents_of_file(Cocoa.data_class(), p)
+            .None => .None
+        }
+        .None => .None
+    }
+    let .Some(url) = request_url else { return }
+    let .Some(f) = file else { return fail_task(task) }
+    let .Some(bytes) = data else { return fail_task(task) }
+    let mime_type: Option<Obj> = match Cocoa.path(f) {
+        .Some(p) => match Cocoa.uttype_with_extension(Cocoa.uttype_class(), Cocoa.path_extension(p)) {
+            .Some(t) => Cocoa.preferred_mime_type(t)
+            .None => .None
+        }
+        .None => .None
+    }
+    let mime = mime_type ?? ns("application/octet-stream")
+    let response = Cocoa.autorelease(Cocoa.init_url_response(Cocoa.alloc(Cocoa.url_response_class()), url, mime, Cocoa.length(bytes).to_i64(), .None))
+    Cocoa.task_did_receive_response(task, response)
+    Cocoa.task_did_receive_data(task, bytes)
+    Cocoa.task_did_finish(task)
+}
+
+/// `NSURLErrorFileDoesNotExist`.
+priv fn fail_task(task: Obj) needs { Cocoa } {
+    Cocoa.task_did_fail(task, Cocoa.error_with_domain(Cocoa.error_class(), ns("NSURLErrorDomain"), -1100, .None))
+}

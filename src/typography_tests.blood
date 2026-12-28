@@ -1,0 +1,16 @@
+namespace zenread
+
+test "zoom stops at a whole step whose column fits the screen" {
+    // (1512 - 64) / 33 = 43.9, so 42 is the largest even size.
+    assert zoom_sizes(1512.0) == SizeRange { smallest: 12.0, largest: 42.0 }
+    // A screen narrower than the smallest column still allows the smallest size.
+    assert zoom_sizes(300.0) == SizeRange { smallest: 12.0, largest: 12.0 }
+    assert measure(20.0) == 660.0
+}
+
+test "blank lines become spacers, terminators included" {
+    assert blank_lines("a\n\n  \nb") == [NsRange { location: 2, length: 1 }, NsRange { location: 3, length: 3 }]
+    assert blank_lines("é\r\n\r\n🎉\n \t") == [NsRange { location: 3, length: 2 }, NsRange { location: 8, length: 2 }]
+    assert blank_lines("text\n") == []
+    assert blank_lines("") == []
+}

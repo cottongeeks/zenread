@@ -1,0 +1,105 @@
+/// Zenread: a full-screen reading view for text and Markdown on macOS. The app drives AppKit
+/// and WebKit through Objective-C messages; everything else (options, reflow, Markdown) is
+/// plain Blood and tests on Linux too.
+Package {
+    name: "zenread"
+    version: "0.1.0"
+    src: "src"
+    entry: "zenread.main"
+    deps: [
+        Dep { name: "md", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: [
+            // The app's own method implementations, and WebKit's decision-handler blocks.
+            "zenread_*", "@indirect",
+            // The Objective-C runtime and CoreGraphics.
+            "CGDisplayBounds", "CGWindowListCopyWindowInfo", "class_addMethod", "class_addProtocol",
+            "objc_allocateClassPair", "objc_autoreleasePoolPop", "objc_autoreleasePoolPush",
+            "objc_getAssociatedObject", "objc_getClass", "objc_getProtocol",
+            "objc_registerClassPair", "objc_setAssociatedObject", "sel_registerName",
+            // Classes.
+            "CAMediaTimingFunction", "NSAlert", "NSAnimationContext", "NSAppearance",
+            "NSApplication", "NSBundle", "NSButton", "NSColor", "NSData", "NSDate", "NSError",
+            "NSEvent", "NSFileManager", "NSFont", "NSFontManager", "NSImage",
+            "NSImageSymbolConfiguration", "NSLayoutManager", "NSMenu", "NSMenuItem",
+            "NSMutableArray", "NSMutableAttributedString", "NSMutableDictionary",
+            "NSMutableParagraphStyle", "NSNotificationCenter", "NSNumber", "NSObject",
+            "NSPasteboard", "NSProcessInfo", "NSRunningApplication", "NSScreen", "NSScrollView",
+            "NSString", "NSTextContainer", "NSTextStorage", "NSTextView", "NSTrackingArea", "NSURL",
+            "NSURLComponents", "NSURLResponse", "NSView", "NSVisualEffectView", "NSWindow",
+            "NSWorkspace", "UTType", "WKPreferences", "WKWebView", "WKWebViewConfiguration",
+            // Selectors.
+            "URL", "URLByDeletingLastPathComponent", "URLByStandardizingPath", "UTF8String",
+            "_features", "_setEnabled:forFeature:", "activate", "activateIgnoringOtherApps:",
+            "activateWithOptions:", "addAttribute:value:range:", "addItem:",
+            "addItemWithTitle:action:keyEquivalent:", "addLayoutManager:", "addObject:",
+            "addObserver:selector:name:object:", "addSubview:", "addSubview:positioned:relativeTo:",
+            "addTextContainer:", "addTrackingArea:", "alloc", "animator", "appearanceNamed:",
+            "attribute:atIndex:longestEffectiveRange:inRange:", "autorelease", "beginGrouping",
+            "bounds", "charactersIgnoringModifiers", "clearColor", "colorWithAlphaComponent:",
+            "colorWithCalibratedRed:green:blue:alpha:", "colorWithCalibratedWhite:alpha:",
+            "componentsWithURL:resolvingAgainstBaseURL:", "configurationWithPointSize:weight:",
+            "contentView", "count", "currentApplication", "currentContext", "currentDirectoryPath",
+            "data1", "dataWithBytes:length:", "dataWithContentsOfFile:", "defaultCenter",
+            "defaultManager", "defaultWebpagePreferences", "deviceDescription", "didFailWithError:",
+            "didFinish", "didReceiveData:", "didReceiveResponse:", "distantFuture", "doubleValue",
+            "endGrouping", "ensureLayoutForTextContainer:", "errorWithDomain:code:userInfo:",
+            "evaluateJavaScript:completionHandler:", "familyName", "fileURLWithPath:",
+            "finishLaunching", "firstObject", "flashScrollers", "fontDescriptor",
+            "fontDescriptorWithDesign:", "fontDescriptorWithSymbolicTraits:", "fontName",
+            "fontWithDescriptor:size:", "fontWithFamily:traits:weight:size:", "fontWithName:size:",
+            "frame", "functionWithName:", "generalPasteboard", "getBytes:length:",
+            "imageWithSymbolConfiguration:", "imageWithSystemSymbolName:accessibilityDescription:",
+            "initWithAttributedString:", "initWithBytes:length:encoding:",
+            "initWithContentRect:styleMask:backing:defer:", "initWithData:encoding:",
+            "initWithFrame:", "initWithFrame:configuration:", "initWithFrame:textContainer:",
+            "initWithRect:options:owner:userInfo:", "initWithSize:", "initWithString:attributes:",
+            "initWithTitle:", "initWithURL:MIMEType:expectedContentLength:textEncodingName:",
+            "integerValue", "isActive", "isEqual:", "isKeyWindow", "keyCode", "layoutManager",
+            "length", "loadHTMLString:baseURL:", "mainBundle", "mainScreen", "makeFirstResponder:",
+            "makeKeyAndOrderFront:", "modifierFlags", "monospacedSystemFontOfSize:weight:",
+            "mouseLocation", "mouseLocationOutsideOfEventStream", "navigationType", "new",
+            "nextEventMatchingMask:untilDate:inMode:dequeue:", "numberWithBool:",
+            "numberWithDouble:", "numberWithInteger:", "objectAtIndex:",
+            "objectForInfoDictionaryKey:", "objectForKey:", "openURL:",
+            "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
+            "pageZoom", "paragraphRangeForRange:", "path", "pathExtension", "pointSize",
+            "postEvent:atStart:", "preferences", "preferredMIMEType", "processInfo", "processName",
+            "reflectScrolledClipView:", "release", "removeFromSuperview", "removeTrackingArea:",
+            "request", "respondsToSelector:", "retain", "runModal", "scheme", "screen", "screens",
+            "scrollToPoint:", "sendEvent:", "setAcceptsMouseMovedEvents:", "setAction:",
+            "setActivationPolicy:", "setAlignment:", "setAllowsContentJavaScript:",
+            "setAllowsUndo:", "setAlphaValue:", "setAnimationBehavior:", "setAppearance:",
+            "setAttributedString:", "setAttributes:range:", "setAutohidesScrollers:",
+            "setAutomaticDataDetectionEnabled:", "setAutomaticLinkDetectionEnabled:",
+            "setAutoresizingMask:", "setBackgroundColor:", "setBlendingMode:", "setBorderType:",
+            "setBordered:", "setBoundsOrigin:", "setCollectionBehavior:", "setContainerSize:",
+            "setContentTintColor:", "setContentView:", "setDelegate:", "setDocumentView:",
+            "setDrawsBackground:", "setDuration:", "setEditable:", "setFragment:", "setFrame:",
+            "setFrame:display:", "setHasHorizontalScroller:", "setHasShadow:",
+            "setHasVerticalScroller:", "setHidden:", "setHorizontalScrollElasticity:",
+            "setHorizontallyResizable:", "setHost:", "setHyphenationFactor:", "setImage:",
+            "setImagePosition:", "setInsertionPointColor:", "setLevel:", "setLineBreakMode:",
+            "setLineFragmentPadding:", "setMainMenu:", "setMaterial:", "setMaxSize:",
+            "setMaximumLineHeight:", "setMessageText:", "setMinSize:", "setMinimumLineHeight:",
+            "setMovable:", "setNavigationDelegate:", "setObject:forKey:", "setOpaque:",
+            "setPageZoom:", "setParagraphSpacing:", "setPath:", "setPresentationOptions:",
+            "setRefusesFirstResponder:", "setReleasedWhenClosed:", "setRichText:", "setScheme:",
+            "setScrollerKnobStyle:", "setScrollerStyle:", "setSelectable:", "setSelectedRange:",
+            "setSelectedTextAttributes:", "setState:", "setSubmenu:", "setTarget:",
+            "setTextContainerInset:", "setTimingFunction:", "setTitle:", "setToolTip:",
+            "setURLSchemeHandler:forURLScheme:", "setUnderPageBackgroundColor:",
+            "setUsesFontLeading:", "setUsesFontPanel:", "setValue:forKey:",
+            "setVerticalScrollElasticity:", "setVerticallyResizable:", "setWantsLayer:",
+            "setWidthTracksTextView:", "setWritingToolsBehavior:", "sharedApplication",
+            "sharedFontManager", "sharedWorkspace", "sizeToFit", "string",
+            "stringEncodingForData:encodingOptions:convertedString:usedLossyConversion:",
+            "stringForType:", "styleMask", "subtype", "symbolicTraits", "systemFontOfSize:",
+            "textContainer", "textStorage", "toggleFullScreen:", "type",
+            "typeWithFilenameExtension:", "unsignedIntValue", "updateWindows", "valueForKey:",
+            "window",
+        ]
+        macos: Link { frameworks: ["AppKit", "WebKit", "QuartzCore", "UniformTypeIdentifiers"] }
+    }
+}

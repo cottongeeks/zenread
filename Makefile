@@ -8,22 +8,27 @@ SIGN_IDENTITY ?= -
 
 APP_NAME = Zenread
 APP = build/$(APP_NAME).app
+BIN = build/zenread
 
 .PHONY: build debug app install uninstall icon test fmt lint clean
 
+# Blood links against the newest SDK, which opts AppKit and WebKit into that SDK's behaviour
+# (WebKit's scrollers, for one). The binary records SDK 14.0 instead, as the Swift build did,
+# so the app looks and behaves the same; it still needs macOS 15, Blood's minimum.
 build:
-	swift build -c release
+	mkdir -p build
+	blood build zenread.main --release -o "$(BIN)"
+	vtool -set-build-version macos 15.0 14.0 -replace -output "$(BIN)" "$(BIN)"
 
 debug:
-	swift build
+	mkdir -p build
+	blood build zenread.main --dev -o build/zenread-debug
 
 # A signed build/Zenread.app for Apple silicon.
-app:
-	swift build -c release --arch arm64
+app: build
 	rm -rf "$(APP)"
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
-	cp "$$(swift build -c release --arch arm64 --show-bin-path)/zenread" \
-		"$(APP)/Contents/MacOS/zenread"
+	cp "$(BIN)" "$(APP)/Contents/MacOS/zenread"
 	cp App/Info.plist "$(APP)/Contents/Info.plist"
 	plutil -replace CFBundleShortVersionString -string "$(VERSION)" "$(APP)/Contents/Info.plist"
 	plutil -replace CFBundleVersion -string "$(BUILD_NUMBER)" "$(APP)/Contents/Info.plist"
@@ -63,13 +68,14 @@ icon:
 	rm -f build/icon-partial.plist
 
 test:
-	swift test
+	blood test
 
+# Blood has no separate formatter: its lints cover style, and --fix applies their fixes.
 fmt:
-	swift format -i -r Sources Tests Package.swift
+	blood lint --fix src
 
 lint:
-	swift format lint -r -s Sources Tests Package.swift
+	blood lint src
 
 clean:
-	rm -rf .build build
+	rm -rf build

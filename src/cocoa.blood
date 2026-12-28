@@ -1,0 +1,468 @@
+namespace zenread
+
+// Bindings for the AppKit, WebKit and Foundation messages the app sends, and the
+// Objective-C runtime functions that register its classes. Objects cross as `Obj`, a plain
+// pointer: ownership follows Cocoa's manual rules (`alloc`/`new` return +1, others an
+// autoreleased object), and `main` and the event loop drain an autorelease pool per turn.
+
+/// An Objective-C object pointer.
+@derive(Copy)
+@repr(transparent) pub struct Obj { priv raw: u64 }
+
+pub fn Obj.same(a: Obj, b: Obj) -> bool { a.raw == b.raw }
+
+/// An Objective-C class.
+@derive(Copy)
+@repr(transparent) pub struct ObjcClass { priv raw: u64 }
+
+/// A selector.
+@derive(Copy)
+@repr(transparent) pub struct ObjcSel { priv raw: u64 }
+
+/// CoreGraphics geometry, with `CGFloat` as `f64` on 64-bit Darwin.
+@derive(Copy, Eq, Show)
+@repr(C)
+pub struct CgPoint {
+    pub x: f64
+    pub y: f64
+}
+
+@derive(Copy, Eq, Show)
+@repr(C)
+pub struct CgSize {
+    pub width: f64
+    pub height: f64
+}
+
+@derive(Copy, Eq, Show)
+@repr(C)
+pub struct CgRect {
+    pub origin: CgPoint
+    pub size: CgSize
+}
+
+/// A method implementation: the address of an `@c_fn`.
+@derive(Copy)
+@repr(transparent) pub struct Imp { priv raw: u64 }
+
+/// A runtime `Protocol *`.
+@derive(Copy)
+@repr(transparent) pub struct Proto { priv raw: u64 }
+
+/// An `objc_autoreleasePoolPush` token.
+@derive(Copy)
+@repr(transparent) pub struct PoolToken { priv raw: u64 }
+
+/// Foundation's `NSRange`, in UTF-16 units.
+@derive(Copy, Eq, Show)
+@repr(C)
+pub struct NsRange {
+    pub location: u64
+    pub length: u64
+}
+
+/// `NSUTF8StringEncoding`.
+pub const UTF8: u64 = 4
+/// `NSISOLatin1StringEncoding`.
+pub const LATIN1: u64 = 5
+
+pub extern service Cocoa {
+    // Classes.
+    @objc_class("NSAlert") fn alert_class() -> ObjcClass
+    @objc_class("NSAnimationContext") fn animation_context_class() -> ObjcClass
+    @objc_class("NSAppearance") fn appearance_class() -> ObjcClass
+    @objc_class("NSApplication") fn application_class() -> ObjcClass
+    @objc_class("NSBundle") fn bundle_class() -> ObjcClass
+    @objc_class("NSButton") fn button_class() -> ObjcClass
+    @objc_class("CAMediaTimingFunction") fn timing_function_class() -> ObjcClass
+    @objc_class("NSColor") fn color_class() -> ObjcClass
+    @objc_class("NSData") fn data_class() -> ObjcClass
+    @objc_class("NSDate") fn date_class() -> ObjcClass
+    @objc_class("NSError") fn error_class() -> ObjcClass
+    @objc_class("NSEvent") fn event_class() -> ObjcClass
+    @objc_class("NSFileManager") fn file_manager_class() -> ObjcClass
+    @objc_class("NSFont") fn font_class() -> ObjcClass
+    @objc_class("NSFontManager") fn font_manager_class() -> ObjcClass
+    @objc_class("NSImage") fn image_class() -> ObjcClass
+    @objc_class("NSImageSymbolConfiguration") fn symbol_configuration_class() -> ObjcClass
+    @objc_class("NSLayoutManager") fn layout_manager_class() -> ObjcClass
+    @objc_class("NSMenu") fn menu_class() -> ObjcClass
+    @objc_class("NSMenuItem") fn menu_item_class() -> ObjcClass
+    @objc_class("NSMutableArray") fn mutable_array_class() -> ObjcClass
+    @objc_class("NSMutableAttributedString") fn mutable_attributed_string_class() -> ObjcClass
+    @objc_class("NSMutableDictionary") fn mutable_dictionary_class() -> ObjcClass
+    @objc_class("NSMutableParagraphStyle") fn mutable_paragraph_style_class() -> ObjcClass
+    @objc_class("NSNotificationCenter") fn notification_center_class() -> ObjcClass
+    @objc_class("NSNumber") fn number_class() -> ObjcClass
+    @objc_class("NSObject") fn object_class() -> ObjcClass
+    @objc_class("NSPasteboard") fn pasteboard_class() -> ObjcClass
+    @objc_class("NSProcessInfo") fn process_info_class() -> ObjcClass
+    @objc_class("NSRunningApplication") fn running_application_class() -> ObjcClass
+    @objc_class("NSScreen") fn screen_class() -> ObjcClass
+    @objc_class("NSScrollView") fn scroll_view_class() -> ObjcClass
+    @objc_class("NSString") fn string_class() -> ObjcClass
+    @objc_class("NSTextContainer") fn text_container_class() -> ObjcClass
+    @objc_class("NSTextStorage") fn text_storage_class() -> ObjcClass
+    @objc_class("NSTextView") fn text_view_class() -> ObjcClass
+    @objc_class("NSTrackingArea") fn tracking_area_class() -> ObjcClass
+    @objc_class("NSURL") fn url_class() -> ObjcClass
+    @objc_class("NSURLComponents") fn url_components_class() -> ObjcClass
+    @objc_class("NSURLResponse") fn url_response_class() -> ObjcClass
+    @objc_class("NSView") fn view_class() -> ObjcClass
+    @objc_class("NSVisualEffectView") fn visual_effect_view_class() -> ObjcClass
+    @objc_class("NSWindow") fn window_class() -> ObjcClass
+    @objc_class("NSWorkspace") fn workspace_class() -> ObjcClass
+    @objc_class("UTType") fn uttype_class() -> ObjcClass
+    @objc_class("WKPreferences") fn wk_preferences_class() -> ObjcClass
+    @objc_class("WKWebView") fn web_view_class() -> ObjcClass
+    @objc_class("WKWebViewConfiguration") fn web_view_configuration_class() -> ObjcClass
+
+    // NSObject.
+    @objc("alloc") fn alloc(cls: ObjcClass) -> Obj
+    @objc("new") fn new(cls: ObjcClass) -> Obj
+    @objc("autorelease") fn autorelease(o: Obj) -> Obj
+    @objc("retain") fn retain(o: Obj) -> Obj
+    @objc("release") fn release(o: Obj)
+    @objc("isEqual:") fn is_equal(o: Obj, other: Obj) -> bool
+    @objc("respondsToSelector:") fn responds_to(o: Obj, sel: ObjcSel) -> bool
+    @objc("respondsToSelector:") fn class_responds_to(cls: ObjcClass, sel: ObjcSel) -> bool
+    @objc("setValue:forKey:") fn set_value_for_key(o: Obj, value: Obj, key: Obj)
+    @objc("valueForKey:") fn value_for_key(o: Obj, key: Obj) -> Option<Obj>
+
+    // Strings, data and collections.
+    @objc("initWithBytes:length:encoding:") fn init_string_bytes(s: Obj, bytes: [u8], encoding: u64) -> Option<Obj>
+    @objc("initWithData:encoding:") fn init_string_data(s: Obj, data: Obj, encoding: u64) -> Option<Obj>
+    @objc("UTF8String") fn utf8_string(s: Obj) -> Option<str>
+    @objc("length") fn length(o: Obj) -> u64
+    @objc("pathExtension") fn path_extension(s: Obj) -> Obj
+    @objc("paragraphRangeForRange:") fn paragraph_range(s: Obj, move r: NsRange) -> NsRange
+    @objc("stringEncodingForData:encodingOptions:convertedString:usedLossyConversion:") fn string_encoding_for_data(cls: ObjcClass, data: Obj, options: Option<Obj>, mut converted: Option<Obj>, mut lossy: bool) -> u64
+    @objc("dataWithBytes:length:") fn data_with_bytes(cls: ObjcClass, bytes: [u8]) -> Obj
+    @objc("dataWithContentsOfFile:") fn data_with_contents_of_file(cls: ObjcClass, path: Obj) -> Option<Obj>
+    @objc("getBytes:length:") fn get_bytes(data: Obj, mut out: [u8])
+    @objc("count") fn count(a: Obj) -> u64
+    @objc("objectAtIndex:") fn object_at(a: Obj, i: u64) -> Obj
+    @objc("firstObject") fn first_object(a: Obj) -> Option<Obj>
+    @objc("addObject:") fn add_object(a: Obj, o: Obj)
+    @objc("objectForKey:") fn object_for_key(d: Obj, key: Obj) -> Option<Obj>
+    @objc("setObject:forKey:") fn set_object_for_key(d: Obj, o: Obj, key: Obj)
+    @objc("numberWithBool:") fn number_with_bool(cls: ObjcClass, b: bool) -> Obj
+    @objc("numberWithInteger:") fn number_with_integer(cls: ObjcClass, n: i64) -> Obj
+    @objc("numberWithDouble:") fn number_with_double(cls: ObjcClass, n: f64) -> Obj
+    @objc("integerValue") fn integer_value(n: Obj) -> i64
+    @objc("doubleValue") fn double_value(n: Obj) -> f64
+    @objc("unsignedIntValue") fn unsigned_int_value(n: Obj) -> u32
+    @objc("defaultCenter") fn default_center(cls: ObjcClass) -> Obj
+    @objc("addObserver:selector:name:object:") fn add_observer(center: Obj, observer: Obj, selector: ObjcSel, name: Obj, object: Option<Obj>)
+
+    // URLs, files and the process.
+    @objc("fileURLWithPath:") fn file_url(cls: ObjcClass, path: Obj) -> Obj
+    @objc("path") fn path(url: Obj) -> Option<Obj>
+    @objc("URLByStandardizingPath") fn standardized_url(url: Obj) -> Obj
+    @objc("URLByDeletingLastPathComponent") fn deleting_last_path_component(url: Obj) -> Obj
+    @objc("scheme") fn scheme(url: Obj) -> Option<Obj>
+    @objc("URL") fn url(o: Obj) -> Option<Obj>
+    @objc("componentsWithURL:resolvingAgainstBaseURL:") fn components_with_url(cls: ObjcClass, url: Obj, resolve: bool) -> Option<Obj>
+    @objc("setScheme:") fn set_scheme(c: Obj, s: Obj)
+    @objc("setHost:") fn set_host(c: Obj, s: Obj)
+    @objc("setPath:") fn set_path(c: Obj, s: Obj)
+    @objc("setFragment:") fn set_fragment(c: Obj, s: Option<Obj>)
+    @objc("defaultManager") fn default_file_manager(cls: ObjcClass) -> Obj
+    @objc("currentDirectoryPath") fn current_directory_path(m: Obj) -> Obj
+    @objc("errorWithDomain:code:userInfo:") fn error_with_domain(cls: ObjcClass, domain: Obj, code: i64, info: Option<Obj>) -> Obj
+    @objc("initWithURL:MIMEType:expectedContentLength:textEncodingName:") fn init_url_response(r: Obj, url: Obj, mime: Obj, length: i64, encoding: Option<Obj>) -> Obj
+    @objc("distantFuture") fn distant_future(cls: ObjcClass) -> Obj
+    @objc("mainBundle") fn main_bundle(cls: ObjcClass) -> Obj
+    @objc("objectForInfoDictionaryKey:") fn info_dictionary_value(b: Obj, key: Obj) -> Option<Obj>
+    @objc("processInfo") fn process_info(cls: ObjcClass) -> Obj
+    @objc("processName") fn process_name(p: Obj) -> Obj
+    @objc("typeWithFilenameExtension:") fn uttype_with_extension(cls: ObjcClass, ext: Obj) -> Option<Obj>
+    @objc("preferredMIMEType") fn preferred_mime_type(t: Obj) -> Option<Obj>
+
+    // The application and its events.
+    @objc("sharedApplication") fn shared_application(cls: ObjcClass) -> Obj
+    @objc("setActivationPolicy:") fn set_activation_policy(app: Obj, policy: i64) -> bool
+    @objc("setDelegate:") fn set_delegate(o: Obj, delegate: Obj)
+    @objc("finishLaunching") fn finish_launching(app: Obj)
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next_event(app: Obj, mask: u64, until: Obj, mode: Obj, dequeue: bool) -> Option<Obj>
+    @objc("sendEvent:") fn send_event(app: Obj, event: Obj)
+    @objc("updateWindows") fn update_windows(app: Obj)
+    @objc("postEvent:atStart:") fn post_event(app: Obj, event: Obj, at_start: bool)
+    @objc("setPresentationOptions:") fn set_presentation_options(app: Obj, options: u64)
+    @objc("activateIgnoringOtherApps:") fn activate_ignoring_other_apps(app: Obj, flag: bool)
+    @objc("activate") fn activate(app: Obj)
+    @objc("isActive") fn is_active(app: Obj) -> bool
+    @objc("setMainMenu:") fn set_main_menu(app: Obj, menu: Obj)
+    @objc("currentApplication") fn current_application(cls: ObjcClass) -> Obj
+    @objc("activateWithOptions:") fn activate_with_options(app: Obj, options: u64) -> bool
+    @objc("type") fn event_type(e: Obj) -> u64
+    @objc("subtype") fn event_subtype(e: Obj) -> i16
+    @objc("data1") fn event_data1(e: Obj) -> i64
+    @objc("keyCode") fn key_code(e: Obj) -> u16
+    @objc("modifierFlags") fn modifier_flags(e: Obj) -> u64
+    @objc("charactersIgnoringModifiers") fn characters_ignoring_modifiers(e: Obj) -> Option<Obj>
+    @objc("mouseLocation") fn mouse_location(cls: ObjcClass) -> CgPoint
+    @objc("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:") fn other_event(cls: ObjcClass, kind: u64, move location: CgPoint, flags: u64, timestamp: f64, window: i64, context: Option<Obj>, subtype: i16, data1: i64, data2: i64) -> Option<Obj>
+
+    // Screens and windows.
+    @objc("screens") fn screens(cls: ObjcClass) -> Obj
+    @objc("mainScreen") fn main_screen(cls: ObjcClass) -> Option<Obj>
+    @objc("frame") fn frame(o: Obj) -> CgRect
+    @objc("deviceDescription") fn device_description(screen: Obj) -> Obj
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(w: Obj, move rect: CgRect, style: u64, backing: u64, defer_creation: bool) -> Obj
+    @objc("setOpaque:") fn set_opaque(w: Obj, flag: bool)
+    @objc("setBackgroundColor:") fn set_background_color(w: Obj, color: Obj)
+    @objc("setHasShadow:") fn set_has_shadow(w: Obj, flag: bool)
+    @objc("setMovable:") fn set_movable(w: Obj, flag: bool)
+    @objc("setReleasedWhenClosed:") fn set_released_when_closed(w: Obj, flag: bool)
+    @objc("setAnimationBehavior:") fn set_animation_behavior(w: Obj, behavior: i64)
+    @objc("setAppearance:") fn set_appearance(o: Obj, appearance: Option<Obj>)
+    @objc("appearanceNamed:") fn appearance_named(cls: ObjcClass, name: Obj) -> Option<Obj>
+    @objc("setCollectionBehavior:") fn set_collection_behavior(w: Obj, behavior: u64)
+    @objc("setLevel:") fn set_level(w: Obj, level: i64)
+    @objc("setContentView:") fn set_content_view(w: Obj, view: Obj)
+    @objc("makeKeyAndOrderFront:") fn make_key_and_order_front(w: Obj, sender: Option<Obj>)
+    @objc("toggleFullScreen:") fn toggle_full_screen(w: Obj, sender: Option<Obj>)
+    @objc("setFrame:display:") fn set_window_frame(w: Obj, move rect: CgRect, display: bool)
+    @objc("setTitle:") fn set_title(w: Obj, title: Obj)
+    @objc("makeFirstResponder:") fn make_first_responder(w: Obj, responder: Option<Obj>) -> bool
+    @objc("setAcceptsMouseMovedEvents:") fn set_accepts_mouse_moved_events(w: Obj, flag: bool)
+    @objc("mouseLocationOutsideOfEventStream") fn mouse_location_in_window(w: Obj) -> CgPoint
+    @objc("screen") fn window_screen(w: Obj) -> Option<Obj>
+    @objc("styleMask") fn style_mask(w: Obj) -> u64
+    @objc("isKeyWindow") fn is_key_window(w: Obj) -> bool
+
+    // Views.
+    @objc("initWithFrame:") fn init_with_frame(v: Obj, move rect: CgRect) -> Obj
+    @objc("addSubview:") fn add_subview(v: Obj, sub: Obj)
+    @objc("addSubview:positioned:relativeTo:") fn add_subview_positioned(v: Obj, sub: Obj, place: i64, other: Option<Obj>)
+    @objc("removeFromSuperview") fn remove_from_superview(v: Obj)
+    @objc("window") fn view_window(v: Obj) -> Option<Obj>
+    @objc("setAutoresizingMask:") fn set_autoresizing_mask(v: Obj, mask: u64)
+    @objc("setFrame:") fn set_frame(v: Obj, move rect: CgRect)
+    @objc("bounds") fn bounds(v: Obj) -> CgRect
+    @objc("setHidden:") fn set_hidden(v: Obj, flag: bool)
+    @objc("setWantsLayer:") fn set_wants_layer(v: Obj, flag: bool)
+    @objc("addTrackingArea:") fn add_tracking_area(v: Obj, area: Obj)
+    @objc("removeTrackingArea:") fn remove_tracking_area(v: Obj, area: Obj)
+    @objc("initWithRect:options:owner:userInfo:") fn init_tracking_area(a: Obj, move rect: CgRect, options: u64, owner: Obj, info: Option<Obj>) -> Obj
+    @objc("setBlendingMode:") fn set_blending_mode(v: Obj, mode: i64)
+    @objc("setMaterial:") fn set_material(v: Obj, material: i64)
+    @objc("setState:") fn set_state(v: Obj, state: i64)
+    @objc("clearColor") fn clear_color(cls: ObjcClass) -> Obj
+    @objc("colorWithCalibratedWhite:alpha:") fn color_white(cls: ObjcClass, white: f64, alpha: f64) -> Obj
+    @objc("colorWithCalibratedRed:green:blue:alpha:") fn color_rgb(cls: ObjcClass, r: f64, g: f64, b: f64, alpha: f64) -> Obj
+    @objc("colorWithAlphaComponent:") fn with_alpha(color: Obj, alpha: f64) -> Obj
+    @objc("animator") fn animator(o: Obj) -> Obj
+    @objc("setAlphaValue:") fn set_alpha_value(v: Obj, alpha: f64)
+    @objc("beginGrouping") fn begin_animation_group(cls: ObjcClass)
+    @objc("endGrouping") fn end_animation_group(cls: ObjcClass)
+    @objc("currentContext") fn current_animation_context(cls: ObjcClass) -> Obj
+    @objc("setDuration:") fn set_duration(c: Obj, seconds: f64)
+    @objc("setTimingFunction:") fn set_timing_function(c: Obj, f: Obj)
+    @objc("functionWithName:") fn timing_function_named(cls: ObjcClass, name: Obj) -> Obj
+
+    // Scroll and text views.
+    @objc("setDocumentView:") fn set_document_view(s: Obj, view: Obj)
+    @objc("contentView") fn content_view(s: Obj) -> Obj
+    @objc("setDrawsBackground:") fn set_draws_background(v: Obj, flag: bool)
+    @objc("setHasVerticalScroller:") fn set_has_vertical_scroller(s: Obj, flag: bool)
+    @objc("setHasHorizontalScroller:") fn set_has_horizontal_scroller(s: Obj, flag: bool)
+    @objc("setAutohidesScrollers:") fn set_autohides_scrollers(s: Obj, flag: bool)
+    @objc("setScrollerStyle:") fn set_scroller_style(s: Obj, style: i64)
+    @objc("setScrollerKnobStyle:") fn set_scroller_knob_style(s: Obj, style: i64)
+    @objc("setVerticalScrollElasticity:") fn set_vertical_scroll_elasticity(s: Obj, e: i64)
+    @objc("setHorizontalScrollElasticity:") fn set_horizontal_scroll_elasticity(s: Obj, e: i64)
+    @objc("setBorderType:") fn set_border_type(s: Obj, t: u64)
+    @objc("reflectScrolledClipView:") fn reflect_scrolled_clip_view(s: Obj, clip: Obj)
+    @objc("flashScrollers") fn flash_scrollers(s: Obj)
+    @objc("scrollToPoint:") fn scroll_to_point(clip: Obj, move p: CgPoint)
+    @objc("setBoundsOrigin:") fn set_bounds_origin(v: Obj, move p: CgPoint)
+    @objc("initWithSize:") fn init_text_container(c: Obj, move size: CgSize) -> Obj
+    @objc("setWidthTracksTextView:") fn set_width_tracks_text_view(c: Obj, flag: bool)
+    @objc("setLineFragmentPadding:") fn set_line_fragment_padding(c: Obj, padding: f64)
+    @objc("setContainerSize:") fn set_container_size(c: Obj, move size: CgSize)
+    @objc("addTextContainer:") fn add_text_container(l: Obj, c: Obj)
+    @objc("setUsesFontLeading:") fn set_uses_font_leading(l: Obj, flag: bool)
+    @objc("ensureLayoutForTextContainer:") fn ensure_layout(l: Obj, c: Obj)
+    @objc("initWithAttributedString:") fn init_text_storage(s: Obj, text: Obj) -> Obj
+    @objc("addLayoutManager:") fn add_layout_manager(s: Obj, l: Obj)
+    @objc("setAttributedString:") fn set_attributed_string(s: Obj, text: Obj)
+    @objc("initWithFrame:textContainer:") fn init_text_view(v: Obj, move rect: CgRect, container: Obj) -> Obj
+    @objc("setEditable:") fn set_editable(v: Obj, flag: bool)
+    @objc("setSelectable:") fn set_selectable(v: Obj, flag: bool)
+    @objc("setRichText:") fn set_rich_text(v: Obj, flag: bool)
+    @objc("setVerticallyResizable:") fn set_vertically_resizable(v: Obj, flag: bool)
+    @objc("setHorizontallyResizable:") fn set_horizontally_resizable(v: Obj, flag: bool)
+    @objc("setMinSize:") fn set_min_size(v: Obj, move size: CgSize)
+    @objc("setMaxSize:") fn set_max_size(v: Obj, move size: CgSize)
+    @objc("setUsesFontPanel:") fn set_uses_font_panel(v: Obj, flag: bool)
+    @objc("setAllowsUndo:") fn set_allows_undo(v: Obj, flag: bool)
+    @objc("setAutomaticLinkDetectionEnabled:") fn set_automatic_link_detection(v: Obj, flag: bool)
+    @objc("setAutomaticDataDetectionEnabled:") fn set_automatic_data_detection(v: Obj, flag: bool)
+    @objc("setWritingToolsBehavior:") fn set_writing_tools_behavior(o: Obj, behavior: i64)
+    @objc("setSelectedTextAttributes:") fn set_selected_text_attributes(v: Obj, attrs: Obj)
+    @objc("setInsertionPointColor:") fn set_insertion_point_color(v: Obj, color: Obj)
+    @objc("layoutManager") fn layout_manager(v: Obj) -> Obj
+    @objc("textContainer") fn text_container(v: Obj) -> Obj
+    @objc("textStorage") fn text_storage(v: Obj) -> Obj
+    @objc("setSelectedRange:") fn set_selected_range(v: Obj, move r: NsRange)
+    @objc("setTextContainerInset:") fn set_text_container_inset(v: Obj, move inset: CgSize)
+    @objc("sizeToFit") fn size_to_fit(v: Obj)
+
+    // Attributed text and fonts.
+    @objc("setAlignment:") fn set_alignment(p: Obj, alignment: i64)
+    @objc("setMinimumLineHeight:") fn set_minimum_line_height(p: Obj, h: f64)
+    @objc("setMaximumLineHeight:") fn set_maximum_line_height(p: Obj, h: f64)
+    @objc("setParagraphSpacing:") fn set_paragraph_spacing(p: Obj, s: f64)
+    @objc("setHyphenationFactor:") fn set_hyphenation_factor(p: Obj, f: f32)
+    @objc("setLineBreakMode:") fn set_line_break_mode(p: Obj, mode: u64)
+    @objc("initWithString:attributes:") fn init_attributed_string(s: Obj, text: Obj, attrs: Option<Obj>) -> Obj
+    @objc("addAttribute:value:range:") fn add_attribute(s: Obj, name: Obj, value: Obj, move r: NsRange)
+    @objc("setAttributes:range:") fn set_attributes(s: Obj, attrs: Option<Obj>, move r: NsRange)
+    @objc("attribute:atIndex:longestEffectiveRange:inRange:") fn attribute_at(s: Obj, name: Obj, index: u64, mut effective: NsRange, move within: NsRange) -> Option<Obj>
+    @objc("string") fn string(s: Obj) -> Obj
+    @objc("fontWithName:size:") fn font_named(cls: ObjcClass, name: Obj, size: f64) -> Option<Obj>
+    @objc("systemFontOfSize:") fn system_font(cls: ObjcClass, size: f64) -> Obj
+    @objc("monospacedSystemFontOfSize:weight:") fn monospaced_system_font(cls: ObjcClass, size: f64, weight: f64) -> Obj
+    @objc("fontWithDescriptor:size:") fn font_with_descriptor(cls: ObjcClass, descriptor: Obj, size: f64) -> Option<Obj>
+    @objc("fontDescriptor") fn font_descriptor(font: Obj) -> Obj
+    @objc("fontName") fn font_name(font: Obj) -> Obj
+    @objc("familyName") fn family_name(font: Obj) -> Option<Obj>
+    @objc("pointSize") fn point_size(font: Obj) -> f64
+    @objc("fontDescriptorWithDesign:") fn descriptor_with_design(d: Obj, design: Obj) -> Option<Obj>
+    @objc("symbolicTraits") fn symbolic_traits(d: Obj) -> u32
+    @objc("fontDescriptorWithSymbolicTraits:") fn descriptor_with_traits(d: Obj, traits: u32) -> Obj
+    @objc("sharedFontManager") fn shared_font_manager(cls: ObjcClass) -> Obj
+    @objc("fontWithFamily:traits:weight:size:") fn font_with_family(m: Obj, family: Obj, traits: u64, weight: i64, size: f64) -> Option<Obj>
+
+    // Controls, menus and alerts.
+    @objc("setBordered:") fn set_bordered(b: Obj, flag: bool)
+    @objc("setImagePosition:") fn set_image_position(b: Obj, position: u64)
+    @objc("setContentTintColor:") fn set_content_tint_color(b: Obj, color: Obj)
+    @objc("setRefusesFirstResponder:") fn set_refuses_first_responder(b: Obj, flag: bool)
+    @objc("setTarget:") fn set_target(b: Obj, target: Obj)
+    @objc("setAction:") fn set_action(b: Obj, action: ObjcSel)
+    @objc("setImage:") fn set_image(b: Obj, image: Option<Obj>)
+    @objc("setToolTip:") fn set_tool_tip(v: Obj, tip: Obj)
+    @objc("imageWithSystemSymbolName:accessibilityDescription:") fn system_symbol(cls: ObjcClass, name: Obj, description: Obj) -> Option<Obj>
+    @objc("configurationWithPointSize:weight:") fn symbol_configuration(cls: ObjcClass, size: f64, weight: f64) -> Obj
+    @objc("imageWithSymbolConfiguration:") fn image_with_configuration(image: Obj, configuration: Obj) -> Option<Obj>
+    @objc("initWithTitle:") fn init_menu(m: Obj, title: Obj) -> Obj
+    @objc("addItem:") fn add_menu_item(m: Obj, item: Obj)
+    @objc("addItemWithTitle:action:keyEquivalent:") fn add_menu_item_titled(m: Obj, title: Obj, action: ObjcSel, key: Obj) -> Obj
+    @objc("setSubmenu:") fn set_submenu(item: Obj, menu: Obj)
+    @objc("setMessageText:") fn set_message_text(alert: Obj, text: Obj)
+    @objc("runModal") fn run_modal(alert: Obj) -> i64
+    @objc("generalPasteboard") fn general_pasteboard(cls: ObjcClass) -> Obj
+    @objc("stringForType:") fn pasteboard_string(pb: Obj, kind: Obj) -> Option<Obj>
+    @objc("sharedWorkspace") fn shared_workspace(cls: ObjcClass) -> Obj
+    @objc("openURL:") fn open_url(workspace: Obj, url: Obj) -> bool
+
+    // WebKit.
+    @objc("defaultWebpagePreferences") fn default_webpage_preferences(c: Obj) -> Obj
+    @objc("setAllowsContentJavaScript:") fn set_allows_content_javascript(p: Obj, flag: bool)
+    @objc("preferences") fn preferences(c: Obj) -> Obj
+    @objc("setURLSchemeHandler:forURLScheme:") fn set_url_scheme_handler(c: Obj, handler: Obj, scheme: Obj)
+    @objc("_features") fn wk_features(cls: ObjcClass) -> Option<Obj>
+    @objc("_setEnabled:forFeature:") fn wk_set_feature_enabled(p: Obj, enabled: bool, feature: Obj)
+    @objc("initWithFrame:configuration:") fn init_web_view(v: Obj, move rect: CgRect, configuration: Obj) -> Obj
+    @objc("setUnderPageBackgroundColor:") fn set_under_page_background_color(v: Obj, color: Obj)
+    @objc("setNavigationDelegate:") fn set_navigation_delegate(v: Obj, delegate: Obj)
+    @objc("loadHTMLString:baseURL:") fn load_html_string(v: Obj, html: Obj, base: Option<Obj>) -> Option<Obj>
+    @objc("evaluateJavaScript:completionHandler:") fn evaluate_javascript(v: Obj, script: Obj, handler: Option<Obj>)
+    @objc("pageZoom") fn page_zoom(v: Obj) -> f64
+    @objc("setPageZoom:") fn set_page_zoom(v: Obj, zoom: f64)
+    @objc("navigationType") fn navigation_type(action: Obj) -> i64
+    @objc("request") fn request(o: Obj) -> Obj
+    @objc("didReceiveResponse:") fn task_did_receive_response(task: Obj, response: Obj)
+    @objc("didReceiveData:") fn task_did_receive_data(task: Obj, data: Obj)
+    @objc("didFinish") fn task_did_finish(task: Obj)
+    @objc("didFailWithError:") fn task_did_fail(task: Obj, error: Obj)
+
+    // The Objective-C runtime and CoreGraphics.
+    fn allocate_class_pair(superclass: ObjcClass, name: std.ffi.CStr, extra: u64) -> Option<ObjcClass> = "objc_allocateClassPair"
+    fn register_class_pair(cls: ObjcClass) = "objc_registerClassPair"
+    fn lookup_class(name: std.ffi.CStr) -> Option<ObjcClass> = "objc_getClass"
+    fn class_add_method(cls: ObjcClass, sel: ObjcSel, imp: Imp, types: std.ffi.CStr) -> u8 = "class_addMethod"
+    fn class_add_protocol(cls: ObjcClass, proto: Proto) -> u8 = "class_addProtocol"
+    fn lookup_protocol(name: std.ffi.CStr) -> Option<Proto> = "objc_getProtocol"
+    fn sel_register(name: std.ffi.CStr) -> ObjcSel = "sel_registerName"
+    fn set_associated_object(o: Obj, key: ObjcSel, value: Option<Obj>, policy: u64) = "objc_setAssociatedObject"
+    fn associated_object(o: Obj, key: ObjcSel) -> Option<Obj> = "objc_getAssociatedObject"
+    fn pool_push() -> PoolToken = "objc_autoreleasePoolPush"
+    fn pool_pop(token: PoolToken) = "objc_autoreleasePoolPop"
+    fn window_list_info(options: u32, relative_to: u32) -> Option<Obj> = "CGWindowListCopyWindowInfo"
+    fn display_bounds(display: u32) -> CgRect = "CGDisplayBounds"
+}
+
+/// Calls a block the runtime handed to a method, as `block(value)`: WebKit's decision
+/// handlers are blocks taking one integer.
+pub extern service BlockCall {
+    @indirect fn call_with_integer(invoke: u64, block: Obj, value: i64)
+}
+
+/// An autoreleased `NSString` holding `s`.
+pub fn ns(s: str) -> Obj needs { Cocoa } {
+    let made = Cocoa.init_string_bytes(Cocoa.alloc(Cocoa.string_class()), s, UTF8)
+    Cocoa.autorelease(made ?? Cocoa.init_string_bytes(Cocoa.alloc(Cocoa.string_class()), "", UTF8) ?? Cocoa.new(Cocoa.string_class()))
+}
+
+/// The text of an `NSString`; "" for `nil`.
+pub fn text_of(s: Option<Obj>) -> str needs { Cocoa } {
+    match s {
+        .Some(o) => Cocoa.utf8_string(o) ?? ""
+        .None => ""
+    }
+}
+
+/// The selector named `name`.
+pub fn sel(name: str) -> ObjcSel needs { Cocoa } {
+    provide { std.mem.Arena } {
+        Cocoa.sel_register(std.ffi.CStr.from_str(name) ?? std.ffi.cstr_static("init"))
+    }
+}
+
+pub fn rect(x: f64, y: f64, width: f64, height: f64) -> CgRect { CgRect { origin: CgPoint { x, y }, size: CgSize { width, height } } }
+
+pub fn size(width: f64, height: f64) -> CgSize { CgSize { width, height } }
+
+/// An autoreleased `NSNumber`.
+pub fn number(n: f64) -> Obj needs { Cocoa } { Cocoa.number_with_double(Cocoa.number_class(), n) }
+
+pub fn rgb(r: f64, g: f64, b: f64) -> Obj needs { Cocoa } { Cocoa.color_rgb(Cocoa.color_class(), r, g, b, 1.0) }
+
+/// One method for `define_class`: a selector, its implementation and its type encoding.
+pub struct Method {
+    pub name: str
+    pub imp: u64
+    pub types: str
+}
+
+/// Registers a subclass of `superclass` named `name` with `methods` and `protocols`, or
+/// returns the class of that name when it is registered already.
+pub fn define_class(superclass: ObjcClass, name: str, methods: [Method], protocols: [str]) -> ObjcClass needs { Cocoa } {
+    provide { std.mem.Arena } {
+        let cname = std.ffi.CStr.from_str(name) ?? std.ffi.cstr_static("ZenreadClass")
+        let .Some(cls) = Cocoa.allocate_class_pair(superclass, cname, 0) else {
+            return Cocoa.lookup_class(cname) ?? superclass
+        }
+        for m in methods {
+            let types = std.ffi.CStr.from_str(m.types) ?? std.ffi.cstr_static("v@:")
+            let _ = Cocoa.class_add_method(cls, sel(m.name), Imp { raw: m.imp }, types)
+        }
+        for p in protocols {
+            let pname = std.ffi.CStr.from_str(p) ?? std.ffi.cstr_static("NSObject")
+            if Cocoa.lookup_protocol(pname) is .Some(proto) { let _ = Cocoa.class_add_protocol(cls, proto) }
+        }
+        Cocoa.register_class_pair(cls)
+        cls
+    }
+}
+
+/// Runs `f` inside an autorelease pool.
+pub fn with_pool<R: ?Discard>(f: () -> R from { f }) -> R needs { Cocoa } {
+    let token = Cocoa.pool_push()
+    defer Cocoa.pool_pop(token)
+    f()
+}

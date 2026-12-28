@@ -1,0 +1,272 @@
+namespace zenread
+
+// Font selection, measure, zoom bounds, leading, paragraph spacing and the Markdown theme.
+
+/// Body text size the reader opens at.
+pub const DEFAULT_SIZE: f64 = 20.0
+/// How much ⌘+ and ⌘- change the body size.
+pub const ZOOM_STEP: f64 = 2.0
+/// The smallest size ⌘- reaches.
+pub const MINIMUM_SIZE: f64 = 12.0
+/// Space kept between the column and the screen edges.
+pub const MARGIN: f64 = 32.0
+/// Line height as a multiple of the point size. 1.5× reads well at this measure.
+pub const LEADING: f64 = 1.5
+/// Monospace size as a fraction of the surrounding text's size.
+pub const CODE_SCALE: f64 = 0.88
+
+/// Measure (column width) for body text `size` points tall: 33 ems, ~65–70 characters of
+/// serif, the classic comfortable line length for continuous reading. Zooming scales the
+/// column with the text, so lines keep their length.
+pub fn measure(size: f64) -> f64 { size * 33.0 }
+
+/// The body sizes ⌘+ and ⌘- move between.
+@derive(Copy, Eq, Show)
+pub struct SizeRange {
+    pub smallest: f64
+    pub largest: f64
+}
+
+/// Body sizes whose column, with its margins, fits a screen `width` points wide. The largest
+/// is a whole number of steps, so zooming back out returns to `DEFAULT_SIZE`.
+pub fn zoom_sizes(width: f64) -> SizeRange {
+    let largest = (width - 2.0 * MARGIN) / measure(1.0)
+    SizeRange { smallest: MINIMUM_SIZE, largest: std.f64.max(MINIMUM_SIZE, std.f64.floor(largest / ZOOM_STEP) * ZOOM_STEP) }
+}
+
+/// Fallbacks tried in order if the system serif (New York) is unavailable. Charter and
+/// Georgia ship with macOS and are excellent screen serifs.
+pub const PREFERRED_FAMILIES: [str; 3] = ["Charter", "Georgia", "Palatino"]
+
+/// `NSFontDescriptorSystemDesignSerif`.
+priv const SERIF_DESIGN: str = "NSCTFontUIFontDesignSerif"
+
+/// The font `name` names (a face or a family), or the default serif when `name` is `.None`
+/// or not installed.
+pub fn body_font(name: Option<str>, size: f64) -> Obj needs { Cocoa, std.sys.Stdio } {
+    if name is .Some(n) {
+        if font_or_family(n, size) is .Some(f) { return f }
+        warn("font $n not found, using default")
+    }
+    // New York: the system serif design, only reachable through a descriptor. Its family
+    // name is private (".AppleSystemUIFontSerif"), so detect success by checking we did not
+    // get the sans back.
+    let sans = Cocoa.system_font(Cocoa.font_class(), size)
+    if Cocoa.descriptor_with_design(Cocoa.font_descriptor(sans), ns(SERIF_DESIGN)) is .Some(serif) {
+        if Cocoa.font_with_descriptor(Cocoa.font_class(), serif, size) is .Some(f) {
+            if !Cocoa.is_equal(Cocoa.font_name(f), Cocoa.font_name(sans)) { return f }
+        }
+    }
+    for family in PREFERRED_FAMILIES {
+        if font_or_family(family, size) is .Some(f) { return f }
+    }
+    sans
+}
+
+/// A face named `name`, or else the regular face of the family named `name`.
+priv fn font_or_family(name: str, size: f64) -> Option<Obj> needs { Cocoa } {
+    if Cocoa.font_named(Cocoa.font_class(), ns(name), size) is .Some(f) { return .Some(f) }
+    Cocoa.font_with_family(Cocoa.shared_font_manager(Cocoa.font_manager_class()), ns(name), 0, 5, size)
+}
+
+/// `font` at another size.
+pub fn resized(font: Obj, size: f64) -> Option<Obj> needs { Cocoa } {
+    Cocoa.font_with_descriptor(Cocoa.font_class(), Cocoa.font_descriptor(font), size)
+}
+
+/// Text colour: light on dark, but not pure white, to keep contrast comfortable.
+pub fn ink() -> Obj needs { Cocoa } { Cocoa.color_white(Cocoa.color_class(), 0.86, 1.0) }
+
+/// Paragraph style with the line height pinned (min == max) to `height`.
+priv fn line_style(height: f64) -> Obj needs { Cocoa } {
+    let style = Cocoa.autorelease(Cocoa.new(Cocoa.mutable_paragraph_style_class()))
+    Cocoa.set_alignment(style, 4) // natural
+    Cocoa.set_minimum_line_height(style, height)
+    Cocoa.set_maximum_line_height(style, height)
+    Cocoa.set_paragraph_spacing(style, 0.0)
+    Cocoa.set_hyphenation_factor(style, 0.0)
+    Cocoa.set_line_break_mode(style, 0) // by word wrapping
+    style
+}
+
+/// Pinned line height of body text set in `font`.
+priv fn body_line_height(font: Obj) -> f64 needs { Cocoa } {
+    std.f64.round(Cocoa.point_size(font) * LEADING)
+}
+
+// Attribute names (`NSAttributedString.Key`).
+priv const FONT: str = "NSFont"
+priv const PARAGRAPH_STYLE: str = "NSParagraphStyle"
+priv const FOREGROUND: str = "NSColor"
+priv const BACKGROUND: str = "NSBackgroundColor"
+priv const STRIKETHROUGH: str = "NSStrikethrough"
+priv const LIGATURE: str = "NSLigature"
+priv const KERN: str = "NSKern"
+
+/// Attributes for body text. Paragraph spacing is deliberately zero: the gap between
+/// paragraphs comes from the file's own blank lines, which `styled` shrinks to a fraction of
+/// a line. That keeps verse and code (single newlines) tight while prose paragraphs still
+/// breathe.
+priv fn body_attributes(font: Obj, line_height: f64) -> Obj needs { Cocoa } {
+    let attrs = Cocoa.autorelease(Cocoa.new(Cocoa.mutable_dictionary_class()))
+    Cocoa.set_object_for_key(attrs, font, ns(FONT))
+    Cocoa.set_object_for_key(attrs, line_style(line_height), ns(PARAGRAPH_STYLE))
+    Cocoa.set_object_for_key(attrs, ink(), ns(FOREGROUND))
+    Cocoa.set_object_for_key(attrs, Cocoa.number_with_integer(Cocoa.number_class(), 1), ns(LIGATURE))
+    Cocoa.set_object_for_key(attrs, number(0.0), ns(KERN))
+    attrs
+}
+
+/// The attributed document for the reading column: plain text reflowed, or Markdown source
+/// with its spans coloured in place.
+pub fn document(text: str, mode: TextMode, font: Obj) -> Obj needs { Cocoa } {
+    match mode {
+        .Plain => styled(reflow(text), font)
+        .Markdown => markdown(text, font)
+    }
+}
+
+/// Applies body styling to `text`, with blank lines turned into spacers about 0.6 of a text
+/// line tall.
+priv fn styled(text: str, font: Obj) -> Obj needs { Cocoa } {
+    let result = Cocoa.autorelease(Cocoa.init_attributed_string(Cocoa.alloc(Cocoa.mutable_attributed_string_class()), ns(text), .Some(body_attributes(font, body_line_height(font)))))
+    let blank = body_attributes(font, std.f64.round(Cocoa.point_size(font) * LEADING * 0.6))
+    for r in blank_lines(text) { Cocoa.set_attributes(result, .Some(blank), r) }
+    result
+}
+
+/// The UTF-16 ranges of `text`'s blank lines (empty or only spaces and tabs), each with its
+/// line terminator, as `NSString` enumerates paragraphs.
+pub fn blank_lines(text: str) -> Vec<NsRange> {
+    let bytes: [u8] = text
+    let out: Vec<NsRange> = []
+    let i: u64 = 0
+    let unit: u64 = 0
+    while i < bytes.len() {
+        let start = unit
+        let blank = true
+        while i < bytes.len() && bytes[i] != '\n' && bytes[i] != '\r' {
+            let b = bytes[i]
+            if b != ' ' && b != '\t' { blank = false }
+            if b >= 0xF0 { unit += 2 } else if (b & 0xC0) != 0x80 { unit += 1 }
+            i += 1
+        }
+        if i < bytes.len() {
+            let terminator: u64 = if bytes[i] == '\r' && i + 1 < bytes.len() && bytes[i + 1] == '\n' { 2 } else { 1 }
+            i += terminator
+            unit += terminator
+        }
+        if blank && unit > start { out.push(NsRange { location: start, length: unit - start }) }
+    }
+    out
+}
+
+/// What one role does to the attributes already on its range. Colours replace. The font
+/// fields are deltas applied to each existing font run, so nested roles compose: italic
+/// inside a heading stays heading-sized and bold, and code inside a heading scales from the
+/// heading size.
+@derive(Copy)
+priv struct Look {
+    priv color: Obj
+    priv background: Option<Obj> = .None
+    priv strikethrough: bool = false
+    priv font_scale: f64 = 1.0
+    /// `NSFontDescriptorSymbolicTraits` to add.
+    priv traits: u32 = 0
+    priv monospace: bool = false
+    /// Pinned line height for the span's whole paragraph (headings and code blocks).
+    priv line_height: Option<f64> = .None
+}
+
+priv fn Look.changes_font(l: Look) -> bool { l.font_scale != 1.0 || l.traits != 0 || l.monospace }
+
+priv const BOLD: u32 = 2
+priv const ITALIC: u32 = 1
+
+/// Heading size as a multiple of the body size, by level; other levels stay at 1.
+pub fn heading_scale(level: u64) -> f64 {
+    match level {
+        1 => 1.5
+        2 => 1.3
+        3 => 1.15
+        _ => 1.0
+    }
+}
+
+/// The theme table. Exhaustive, so a new role fails the build until it has a look.
+priv fn look(role: MarkdownRole, body: Obj) -> Look needs { Cocoa } {
+    match role {
+        .Heading(level) => {
+            let scale = heading_scale(level)
+            Look { color: rgb(0.96, 0.82, 0.60), font_scale: scale, traits: BOLD, line_height: .Some(std.f64.round(Cocoa.point_size(body) * scale * LEADING)) }
+        }
+        .Emphasis => Look { color: rgb(0.86, 0.80, 0.96), traits: ITALIC }
+        .Strong => Look { color: rgb(0.97, 0.97, 0.97), traits: BOLD }
+        .Strikethrough => Look { color: rgb(0.60, 0.60, 0.60), strikethrough: true }
+        // Blank lines inside a code block are content, so its paragraphs take the body
+        // height instead of the 0.6 spacer.
+        .InlineCode => Look { color: rgb(0.66, 0.87, 0.70), background: .Some(Cocoa.color_white(Cocoa.color_class(), 1.0, 0.06)), font_scale: CODE_SCALE, monospace: true }
+        .CodeBlock => Look { color: rgb(0.66, 0.87, 0.70), background: .Some(Cocoa.color_white(Cocoa.color_class(), 1.0, 0.06)), font_scale: CODE_SCALE, monospace: true, line_height: .Some(body_line_height(body)) }
+        .Link => Look { color: rgb(0.53, 0.75, 1.00) }
+        .LinkDestination => Look { color: rgb(0.45, 0.58, 0.76) }
+        .BlockQuote => Look { color: rgb(0.70, 0.76, 0.82) }
+        .ListMarker => Look { color: rgb(0.95, 0.68, 0.42) }
+        .ThematicBreak => Look { color: rgb(0.45, 0.45, 0.45) }
+        .Delimiter => Look { color: Cocoa.with_alpha(ink(), 0.38) }
+    }
+}
+
+/// Markdown source verbatim: plain body styling, then every span painted in order. The
+/// result's string is `text`; only attributes are added.
+priv fn markdown(text: str, font: Obj) -> Obj needs { Cocoa } {
+    let result = styled(text, font)
+    let string = Cocoa.string(result)
+    for span in markdown_spans(text) {
+        let r = NsRange { location: span.location, length: span.length }
+        let l = look(span.role, font)
+        Cocoa.add_attribute(result, ns(FOREGROUND), l.color, r)
+        if l.background is .Some(bg) { Cocoa.add_attribute(result, ns(BACKGROUND), bg, r) }
+        if l.strikethrough { Cocoa.add_attribute(result, ns(STRIKETHROUGH), Cocoa.number_with_integer(Cocoa.number_class(), 1), r) }
+        if l.changes_font() {
+            let at = r.location
+            let end = r.location + r.length
+            while at < end {
+                let run = NsRange { location: at, length: 0 }
+                let current = Cocoa.attribute_at(result, ns(FONT), at, mut run, r)
+                if run.location + run.length <= at { break }
+                if current is .Some(f) { Cocoa.add_attribute(result, ns(FONT), apply(l, f), run) }
+                at = run.location + run.length
+            }
+        }
+        if l.line_height is .Some(height) {
+            // Body paragraphs pin min == max, so a larger font under the body's height would
+            // collide with the line above. The whole paragraph gets its own height.
+            Cocoa.add_attribute(result, ns(PARAGRAPH_STYLE), line_style(height), Cocoa.paragraph_range(string, r))
+        }
+    }
+    result
+}
+
+priv fn apply(l: Look, font: Obj) -> Obj needs { Cocoa } {
+    let result = font
+    if l.font_scale != 1.0 { result = resized(result, Cocoa.point_size(result) * l.font_scale) ?? result }
+    if l.traits != 0 { result = adding(l.traits, result) }
+    if l.monospace { result = monospaced(result) }
+    result
+}
+
+/// `font` with `traits` added via its descriptor (works for New York, whose family name is
+/// private); `font` itself when the face has no such variant.
+priv fn adding(traits: u32, font: Obj) -> Obj needs { Cocoa } {
+    let d = Cocoa.font_descriptor(font)
+    let with = Cocoa.descriptor_with_traits(d, Cocoa.symbolic_traits(d) | traits)
+    Cocoa.font_with_descriptor(Cocoa.font_class(), with, Cocoa.point_size(font)) ?? font
+}
+
+/// The monospaced system font at `font`'s size, keeping its bold and italic.
+priv fn monospaced(font: Obj) -> Obj needs { Cocoa } {
+    let traits = Cocoa.symbolic_traits(Cocoa.font_descriptor(font))
+    let weight = if (traits & BOLD) != 0 { 0.4 } else { 0.0 }
+    let mono = Cocoa.monospaced_system_font(Cocoa.font_class(), Cocoa.point_size(font), weight)
+    if (traits & ITALIC) != 0 { adding(ITALIC, mono) } else { mono }
+}

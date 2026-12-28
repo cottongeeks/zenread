@@ -1,0 +1,122 @@
+namespace zenread
+
+/// How the reader window joins Spaces.
+@derive(Copy, Eq, Show)
+pub enum SpaceMode {
+    CoverCurrentSpace
+    OwnFullScreenSpace
+}
+
+/// Another process has an on-screen, layer-0 window whose bounds equal the whole display:
+/// that is what a native full-screen Space looks like from the window list.
+pub fn space_mode_for(screen: Obj) -> SpaceMode needs { Cocoa } {
+    let .Some(id) = display_id(screen) else { return .CoverCurrentSpace }
+    // kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements
+    let .Some(windows) = Cocoa.window_list_info(17, 0) else { return .CoverCurrentSpace }
+    let display = Cocoa.display_bounds(id)
+    let me = std.os.current_pid().to_i64()
+    let covered = for i in 0..Cocoa.count(windows) {
+        let info = Cocoa.object_at(windows, i)
+        let layer = Cocoa.object_for_key(info, ns("kCGWindowLayer"))
+        let owner = Cocoa.object_for_key(info, ns("kCGWindowOwnerPID"))
+        let .Some(bounds) = Cocoa.object_for_key(info, ns("kCGWindowBounds")) else { continue }
+        if !(layer is .Some(l) && Cocoa.integer_value(l) == 0) { continue }
+        if owner is .Some(o) && Cocoa.integer_value(o) == me { continue }
+        if rect_from_dictionary(bounds) == display { break true }
+    } else {
+        false
+    }
+    Cocoa.release(windows)
+    if covered { .OwnFullScreenSpace } else { .CoverCurrentSpace }
+}
+
+/// The display a screen shows, which stays the same while the arrangement, the resolution or
+/// the main display changes, and for most monitors across sleep and reconnects too.
+pub fn display_id(screen: Obj) -> Option<u32> needs { Cocoa } {
+    let .Some(number) = Cocoa.object_for_key(Cocoa.device_description(screen), ns("NSScreenNumber")) else { return .None }
+    .Some(Cocoa.unsigned_int_value(number))
+}
+
+/// The screen that shows display `id`, while it is connected.
+pub fn screen_for_display(id: u32) -> Option<Obj> needs { Cocoa } {
+    let screens = Cocoa.screens(Cocoa.screen_class())
+    for i in 0..Cocoa.count(screens) {
+        let s = Cocoa.object_at(screens, i)
+        if display_id(s) == .Some(id) { return .Some(s) }
+    }
+    .None
+}
+
+/// A `CGRect` from its dictionary representation (`X`, `Y`, `Width`, `Height`).
+priv fn rect_from_dictionary(d: Obj) -> CgRect needs { Cocoa } {
+    rect(dictionary_number(d, "X"), dictionary_number(d, "Y"), dictionary_number(d, "Width"), dictionary_number(d, "Height"))
+}
+
+priv fn dictionary_number(d: Obj, key: str) -> f64 needs { Cocoa } {
+    match Cocoa.object_for_key(d, ns(key)) {
+        .Some(n) => Cocoa.double_value(n)
+        .None => -1.0
+    }
+}
+
+/// A borderless window that covers the whole screen, with its content on a blur of whatever
+/// is behind it. Borderless windows refuse key status by default, so its class overrides
+/// that (see `window_class` in `app.blood`).
+@derive(Copy)
+pub struct ReaderWindow {
+    pub window: Obj
+    /// Hosts the content on top of the blur.
+    pub backdrop: Obj
+    pub space_mode: SpaceMode
+}
+
+pub fn ReaderWindow.new(window_class: ObjcClass, frame: CgRect, space_mode: SpaceMode) -> ReaderWindow needs { Cocoa } {
+    let window = Cocoa.init_window(Cocoa.alloc(window_class), frame, 0, 2, false) // borderless, buffered
+    Cocoa.set_opaque(window, false)
+    Cocoa.set_background_color(window, Cocoa.clear_color(Cocoa.color_class()))
+    Cocoa.set_has_shadow(window, false)
+    Cocoa.set_movable(window, false)
+    Cocoa.set_released_when_closed(window, false)
+    Cocoa.set_animation_behavior(window, 2) // none
+    Cocoa.set_appearance(window, Cocoa.appearance_named(Cocoa.appearance_class(), ns("NSAppearanceNameDarkAqua")))
+    // A normal window keeps ⌘-Tab and Mission Control as usual, so it is the default. But
+    // when the screen is showing another app's full-screen Space, the window server relocates
+    // a normal window moved into it off every screen, and without `.moveToActiveSpace` it
+    // lands on the hidden desktop Space instead; the only visible option is a full-screen
+    // Space of our own.
+    match space_mode {
+        .CoverCurrentSpace => Cocoa.set_collection_behavior(window, 512 | 2) // fullScreenNone, moveToActiveSpace
+        .OwnFullScreenSpace => Cocoa.set_collection_behavior(window, 128) // fullScreenPrimary
+    }
+    Cocoa.set_level(window, 0)
+    Cocoa.set_accepts_mouse_moved_events(window, true)
+
+    // Blur whatever is behind the window, with no tint over it.
+    let bounds = rect(0.0, 0.0, frame.size.width, frame.size.height)
+    let backdrop = Cocoa.init_with_frame(Cocoa.alloc(Cocoa.view_class()), bounds)
+    Cocoa.set_autoresizing_mask(backdrop, 2 | 16) // width, height
+    let effect = Cocoa.init_with_frame(Cocoa.alloc(Cocoa.visual_effect_view_class()), bounds)
+    Cocoa.set_blending_mode(effect, 0) // behind window
+    Cocoa.set_material(effect, 13) // HUD window
+    Cocoa.set_state(effect, 1) // active
+    Cocoa.set_autoresizing_mask(effect, 2 | 16)
+    Cocoa.add_subview(backdrop, effect)
+    Cocoa.release(effect)
+    Cocoa.set_content_view(window, backdrop)
+    Cocoa.release(backdrop)
+    ReaderWindow { window, backdrop, space_mode }
+}
+
+/// Orders the window front, entering its own full-screen Space when the mode calls for it.
+pub fn ReaderWindow.present(w: ReaderWindow) needs { Cocoa } {
+    Cocoa.make_key_and_order_front(w.window, .None)
+    if w.space_mode == .OwnFullScreenSpace { Cocoa.toggle_full_screen(w.window, .None) }
+}
+
+/// Puts `view` inside the backdrop, filling it, in place of `old`.
+pub fn ReaderWindow.show_view(w: ReaderWindow, view: Obj, old: Option<Obj>) needs { Cocoa } {
+    if old is .Some(o) { Cocoa.remove_from_superview(o) }
+    Cocoa.set_frame(view, Cocoa.bounds(w.backdrop))
+    Cocoa.set_autoresizing_mask(view, 2 | 16)
+    Cocoa.add_subview(w.backdrop, view)
+}

@@ -1,0 +1,106 @@
+namespace zenread
+
+/// How the loaded text becomes the displayed document. Chosen once in `Options.parse`;
+/// `document` in `typography.blood` is the only code that interprets it.
+@derive(Copy, Eq, Show)
+pub enum TextMode {
+    /// Body styling, with hard-wrapped lines joined into paragraphs.
+    Plain
+    /// Rendered Markdown, with the source (syntax coloured in place) a click away.
+    Markdown
+}
+
+/// Where the text comes from.
+@derive(Eq, Show)
+pub enum Source {
+    File(str)
+    /// FILE given as `-`.
+    StandardInput
+    /// No FILE given.
+    Clipboard
+}
+
+/// Window title: the file name, or what the source is.
+pub fn Source.display_name(s: Source) -> str {
+    match s {
+        .File(path) => last_path_component(path)
+        .StandardInput => "Standard Input"
+        .Clipboard => "Clipboard"
+    }
+}
+
+/// The last component of `path`, as `NSString.lastPathComponent` gives it: trailing slashes
+/// are ignored, and a path of only slashes is `/`.
+priv fn last_path_component(path: str) -> str {
+    let bytes: [u8] = path
+    let end = bytes.len()
+    while end > 1 && bytes[end - 1] == '/' { end -= 1 }
+    let start = end
+    while start > 0 && bytes[start - 1] != '/' { start -= 1 }
+    if start == end { return path.clone() }
+    std.text.from_utf8_lossy(bytes[start..end])
+}
+
+/// Parsed command-line options. See `USAGE` for the flags.
+@derive(Eq, Show)
+pub struct Options {
+    pub source: Source
+    /// Font family override; `.None` means the built-in preference list is used.
+    pub font_name: Option<str> = .None
+    pub mode: TextMode = .Markdown
+}
+
+/// What the command line asks for.
+@derive(Eq, Show)
+pub enum Invocation {
+    Read(Options)
+    Help
+}
+
+/// An invalid command line; `message` is the text for stderr.
+@derive(Eq, Show)
+pub struct UsageError {
+    pub message: str
+}
+
+pub const USAGE: str = """
+    usage: zenread [options] [FILE]
+
+      FILE            text file to display, or '-' to read standard input;
+                      without FILE the text on the clipboard is shown
+      --font NAME     font family (default: New York, falling back to Charter, Georgia)
+      --plain         show the text as plain text instead of Markdown
+      --              end of options, for a FILE whose name starts with '-'
+
+    Press ⌘+ and ⌘- to zoom, Escape, ⌘W or ⌘Q to close.
+    """
+
+/// Parses `args` (excluding the program name).
+pub fn Options.parse(args: [str]) -> Invocation fails { UsageError } {
+    let font_name: Option<str> = .None
+    let mode = TextMode.Markdown
+    let source: Option<Source> = .None
+    let options_ended = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "-" || options_ended || !arg.starts_with("-") {
+            if source is .Some(_) { fail UsageError { message: "only one file may be given" } }
+            source = if arg == "-" { .Some(.StandardInput) } else { .Some(.File(arg)) }
+            continue
+        }
+        match arg {
+            "-h" | "--help" => return .Help
+            "--" => options_ended = true
+            "--font" => {
+                if i >= args.len() { fail UsageError { message: "--font requires a value" } }
+                font_name = .Some(args[i].clone())
+                i += 1
+            }
+            "--plain" => mode = .Plain
+            _ => fail UsageError { message: "unknown option $arg" }
+        }
+    }
+    .Read(Options { source: source ?? .Clipboard, font_name, mode })
+}

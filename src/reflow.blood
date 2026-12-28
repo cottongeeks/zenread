@@ -1,0 +1,98 @@
+namespace zenread
+
+/// Joins hard-wrapped lines into flowing paragraphs so that text wrapped at 72 or 80 columns
+/// in an editor reads naturally in a proportional column.
+///
+/// Heuristic: a file is treated as hard-wrapped when it contains at least one
+/// blank-line-separated block of two or more lines and no non-blank line is longer than
+/// `MAX_WRAPPED_WIDTH`. Within a block, consecutive lines are joined with a space, except that
+/// lines which look structural (indented, list items, headings, rules, quotes) keep their own
+/// line break.
+pub const MAX_WRAPPED_WIDTH: u64 = 120
+
+pub fn reflow(text: str) -> str {
+    let normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    let lines = normalized.split("\n")
+    if !looks_hard_wrapped(lines) { return normalized }
+
+    let out: Vec<str> = []
+    let paragraph: Vec<str> = []
+    for line in lines {
+        let trimmed = trim_blanks(line)
+        if trimmed.is_empty() {
+            flush(mut out, mut paragraph)
+            out.push("")
+        } else if is_structural(line) {
+            flush(mut out, mut paragraph)
+            out.push(line.trim_end())
+        } else {
+            paragraph.push(trimmed)
+        }
+    }
+    flush(mut out, mut paragraph)
+    std.text.join(out, "\n")
+}
+
+/// Appends the accumulated paragraph to `out` as one joined line.
+priv fn flush(mut out: Vec<str>, mut paragraph: Vec<str>) {
+    if paragraph.is_empty() { return }
+    out.push(std.text.join(paragraph, " "))
+    paragraph.clear()
+}
+
+/// True when the file has multi-line blocks and nothing wider than an editor would have
+/// wrapped at.
+pub fn looks_hard_wrapped(lines: [str]) -> bool {
+    let run_length: u64 = 0
+    let saw_multi_line_block = false
+    for line in lines {
+        if trim_blanks(line).is_empty() {
+            run_length = 0
+            continue
+        }
+        if scalar_count(line) > MAX_WRAPPED_WIDTH { return false }
+        run_length += 1
+        if run_length >= 2 && !is_structural(line) { saw_multi_line_block = true }
+    }
+    saw_multi_line_block
+}
+
+/// Lines whose own break should be preserved: indented or code, list items, Markdown-ish
+/// headings, horizontal rules, block quotes, tables.
+pub fn is_structural(line: str) -> bool {
+    if line.starts_with(" ") || line.starts_with("\t") { return true }
+    let t = trim_blanks(line)
+    if t.starts_with("#") || t.starts_with(">") || t.starts_with("|") { return true }
+    if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("• ") || t.starts_with("+ ") {
+        return true
+    }
+    let bytes: [u8] = t
+    if bytes.len() >= 3 && bytes.all({ b => b == '-' || b == '=' || b == '*' || b == '_' || b == '~' }) {
+        return true
+    }
+    // Numbered list: "1. ", "12) "
+    let digits: u64 = 0
+    for b in bytes {
+        if b >= '0' && b <= '9' {
+            digits += 1
+            continue
+        }
+        return digits > 0 && (b == '.' || b == ')')
+    }
+    false
+}
+
+/// `s` without leading and trailing spaces and tabs.
+priv fn trim_blanks(s: str) -> str {
+    std.text.trim_bytes(s, { b => b == ' ' || b == '\t' })
+}
+
+/// Unicode scalars in `s`: its bytes that do not continue a UTF-8 sequence.
+priv fn scalar_count(s: str) -> u64 {
+    let bytes: [u8] = s
+    let n: u64 = 0
+    for b in bytes {
+        if (b & 0xC0) != 0x80 { n += 1 }
+    }
+    n
+}

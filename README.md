@@ -14,8 +14,16 @@ tabs or sidebar. Read the text, then press Esc to close it.
 
 ## Install
 
-You need an Apple silicon Mac running macOS 14 or later, and the Xcode Command
-Line Tools (`xcode-select --install`).
+You need an Apple silicon Mac running macOS 15 or later, the Xcode Command
+Line Tools (`xcode-select --install`), and the [Blood](https://blood-lang.org)
+compiler, version 0.0.26:
+
+```
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
+export PATH="$HOME/.blood/bin:$PATH"
+```
+
+Then build and install Zenread:
 
 ```
 git clone https://github.com/cottongeeks/zenread && cd zenread

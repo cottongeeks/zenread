@@ -1,0 +1,288 @@
+namespace zenread
+
+/// Which of a document's views is showing.
+@derive(Copy, Eq, Show)
+priv enum Kind {
+    Rendered
+    Source
+    Plain
+}
+
+/// What the app shares with every document's views: the classes and objects it registered.
+@derive(Copy)
+pub struct Kit {
+    pub window_class: ObjcClass
+    pub text_view_class: ObjcClass
+    /// Receives the corner icons' clicks and the corner zone's enter and exit events, and
+    /// posts them to the event loop.
+    pub target: Obj
+    pub web: WebHandlers
+}
+
+/// A document read as Markdown, rendered (the default) or as coloured source, or as plain
+/// text; `--plain` only picks the starting mode. Small icons in the top-right corner switch
+/// between them. In Markdown one icon toggles rendered and source, and a ¶ beside it, shown
+/// only while the pointer is near the corner, reads the text as plain text. In plain text a
+/// single icon reads it as rendered Markdown again. Each view is built the first time it is
+/// shown and keeps its own scroll position.
+pub struct MarkdownView {
+    pub view: Obj
+    priv kit: Kit
+    priv text: str
+    priv directory: str
+    priv font: Obj
+    priv mode: TextMode
+    priv shows_source: bool = false
+    priv rendered: Option<RenderedView> = .None
+    priv source: Option<ReaderView> = .None
+    priv plain: Option<ReaderView> = .None
+    /// Switches between rendered and source; hidden in plain text.
+    priv view_toggle: Obj
+    /// Switches between Markdown and plain text.
+    priv mode_toggle: Obj
+    priv corner_tracking: Option<Obj> = .None
+    /// Whether the pointer is near the corner, which shows `mode_toggle` in Markdown.
+    priv near_corner: bool = false
+    /// The size the views were last laid out for.
+    priv laid_out: CgSize
+}
+
+/// Relative links and images in the rendered view resolve against `directory`.
+pub fn MarkdownView.new(kit: Kit, frame: CgRect, text: str, mode: TextMode, font: Obj, directory: str) -> MarkdownView needs { Cocoa } {
+    let view = Cocoa.init_with_frame(Cocoa.alloc(Cocoa.view_class()), frame)
+    Cocoa.set_wants_layer(view, true)
+    let view_toggle = corner_button(kit.target, "toggleView:")
+    let mode_toggle = corner_button(kit.target, "toggleMode:")
+    Cocoa.add_subview(view, view_toggle)
+    Cocoa.add_subview(view, mode_toggle)
+    Cocoa.release(view_toggle)
+    Cocoa.release(mode_toggle)
+    let m = MarkdownView {
+        view, kit, text: text.clone(), directory: directory.clone(), font: Cocoa.retain(font), mode,
+        view_toggle, mode_toggle, laid_out: frame.size,
+    }
+    m.update()
+    m.track_corner()
+    m
+}
+
+priv fn corner_button(target: Obj, action: str) -> Obj needs { Cocoa } {
+    let button = Cocoa.init_with_frame(Cocoa.alloc(Cocoa.button_class()), rect(0.0, 0.0, 0.0, 0.0))
+    Cocoa.set_bordered(button, false)
+    Cocoa.set_image_position(button, 1) // image only
+    Cocoa.set_content_tint_color(button, Cocoa.with_alpha(ink(), 0.35))
+    // Clicking it must leave keyboard focus on the text.
+    Cocoa.set_refuses_first_responder(button, true)
+    Cocoa.set_autoresizing_mask(button, 1 | 8) // flexible left and bottom margins
+    Cocoa.set_target(button, target)
+    Cocoa.set_action(button, sel(action))
+    button
+}
+
+priv fn MarkdownView.kind(m: MarkdownView) -> Kind {
+    if m.mode == .Plain { .Plain } else if m.shows_source { .Source } else { .Rendered }
+}
+
+/// Builds the view for `kind` the first time it is asked for, below the corner icons.
+priv fn MarkdownView.build(mut m: MarkdownView, kind: Kind) needs { Cocoa } {
+    let bounds = Cocoa.bounds(m.view)
+    let added: Obj = match kind {
+        .Rendered => {
+            if m.rendered is .Some(_) { return }
+            let v = RenderedView.new(m.kit.web, bounds, m.text, m.font, m.directory)
+            m.rendered = .Some(v)
+            v.web
+        }
+        .Source => {
+            if m.source is .Some(_) { return }
+            let v = ReaderView.new(m.kit.text_view_class, bounds, m.text, .Markdown, m.font)
+            m.source = .Some(v)
+            v.scroll
+        }
+        .Plain => {
+            if m.plain is .Some(_) { return }
+            let v = ReaderView.new(m.kit.text_view_class, bounds, m.text, .Plain, m.font)
+            m.plain = .Some(v)
+            v.scroll
+        }
+    }
+    Cocoa.set_autoresizing_mask(added, 2 | 16)
+    Cocoa.add_subview_positioned(m.view, added, -1, .Some(m.view_toggle)) // below
+    Cocoa.release(added)
+    m.scroll_kind_to_top(kind)
+}
+
+/// The view to make first responder, so copy and select all reach the text.
+pub fn MarkdownView.focus_view(m: MarkdownView) -> Obj {
+    match m.kind() {
+        .Rendered => if m.rendered is .Some(v) { v.web } else { m.view }
+        .Source => if m.source is .Some(v) { v.text_view } else { m.view }
+        .Plain => if m.plain is .Some(v) { v.text_view } else { m.view }
+    }
+}
+
+pub fn MarkdownView.toggle_view(mut m: MarkdownView) needs { Cocoa } {
+    m.shows_source = !m.shows_source
+    m.update()
+    m.focus()
+}
+
+/// Markdown opens rendered, whichever view it showed before.
+pub fn MarkdownView.toggle_mode(mut m: MarkdownView) needs { Cocoa } {
+    m.mode = if m.mode == .Plain { .Markdown } else { .Plain }
+    m.shows_source = false
+    m.update()
+    m.focus()
+}
+
+priv fn MarkdownView.focus(m: MarkdownView) needs { Cocoa } {
+    let .Some(window) = Cocoa.view_window(m.view) else { return }
+    let _ = Cocoa.make_first_responder(window, .Some(m.focus_view()))
+}
+
+/// Shows the current view and its icons; each icon names what a click switches to. The view
+/// toggle sits in the corner, with the ¶ to its left; plain text has only the Markdown icon,
+/// in the corner.
+priv fn MarkdownView.update(mut m: MarkdownView) needs { Cocoa } {
+    let shown = m.kind()
+    m.build(shown)
+    if m.rendered is .Some(v) { Cocoa.set_hidden(v.web, shown != .Rendered) }
+    if m.source is .Some(v) { Cocoa.set_hidden(v.scroll, shown != .Source) }
+    if m.plain is .Some(v) { Cocoa.set_hidden(v.scroll, shown != .Plain) }
+    let bounds = Cocoa.bounds(m.view)
+    let corner = rect(bounds.size.width - 52.0, bounds.size.height - 52.0, 28.0, 28.0)
+    match m.mode {
+        .Plain => {
+            Cocoa.set_hidden(m.view_toggle, true)
+            Cocoa.set_frame(m.mode_toggle, corner)
+            set_icon(m.mode_toggle, "doc.richtext", "Read as Markdown")
+        }
+        .Markdown => {
+            Cocoa.set_hidden(m.view_toggle, false)
+            Cocoa.set_frame(m.view_toggle, corner)
+            if m.shows_source {
+                set_icon(m.view_toggle, "doc.richtext", "Show Rendered Markdown")
+            } else {
+                set_icon(m.view_toggle, "chevron.left.forwardslash.chevron.right", "Show Markdown Source")
+            }
+            Cocoa.set_frame(m.mode_toggle, rect(corner.origin.x - 30.0, corner.origin.y, 28.0, 28.0))
+            set_icon(m.mode_toggle, "paragraphsign", "Read as Plain Text")
+        }
+    }
+    m.reveal_mode_toggle(false)
+}
+
+priv fn set_icon(button: Obj, symbol: str, label: str) needs { Cocoa } {
+    let image = Cocoa.system_symbol(Cocoa.image_class(), ns(symbol), ns(label))
+    let configured: Option<Obj> = match image {
+        .Some(i) => Cocoa.image_with_configuration(i, Cocoa.symbol_configuration(Cocoa.symbol_configuration_class(), 14.0, -0.4)) // light
+        .None => .None
+    }
+    Cocoa.set_image(button, configured)
+    Cocoa.set_tool_tip(button, ns(label))
+}
+
+// MARK: Corner hover
+
+/// Where the pointer shows the ¶: the corner around both icons, so it appears as the pointer
+/// heads for the view toggle.
+priv fn MarkdownView.corner_zone(m: MarkdownView) -> CgRect needs { Cocoa } {
+    let bounds = Cocoa.bounds(m.view)
+    rect(bounds.size.width - 160.0, bounds.size.height - 110.0, 160.0, 110.0)
+}
+
+/// Tracks the corner zone, replacing the area for an earlier size. The target posts enter
+/// and exit events, which the event loop hands to `set_near_corner`.
+priv fn MarkdownView.track_corner(mut m: MarkdownView) needs { Cocoa } {
+    if m.corner_tracking is .Some(old) {
+        Cocoa.remove_tracking_area(m.view, old)
+        Cocoa.release(old)
+    }
+    let zone = m.corner_zone()
+    // mouseEnteredAndExited | activeInActiveApp
+    let area = Cocoa.init_tracking_area(Cocoa.alloc(Cocoa.tracking_area_class()), zone, 1 | 0x40, m.kit.target, .None)
+    Cocoa.add_tracking_area(m.view, area)
+    m.corner_tracking = .Some(area)
+    // A tracking area added under the pointer reports no entry until it moves.
+    if Cocoa.view_window(m.view) is .Some(window) {
+        let p = Cocoa.mouse_location_in_window(window)
+        m.near_corner = p.x >= zone.origin.x && p.x < zone.origin.x + zone.size.width && p.y >= zone.origin.y && p.y < zone.origin.y + zone.size.height
+        m.reveal_mode_toggle(false)
+    }
+}
+
+pub fn MarkdownView.set_near_corner(mut m: MarkdownView, near: bool) needs { Cocoa } {
+    m.near_corner = near
+    m.reveal_mode_toggle(true)
+}
+
+/// The ¶ stays clickable while transparent, but the pointer can only reach it through the
+/// corner zone, which shows it.
+priv fn MarkdownView.reveal_mode_toggle(m: MarkdownView, animated: bool) needs { Cocoa } {
+    let alpha = if m.mode == .Plain || m.near_corner { 1.0 } else { 0.0 }
+    let context = Cocoa.animation_context_class()
+    Cocoa.begin_animation_group(context)
+    Cocoa.set_duration(Cocoa.current_animation_context(context), if animated { 0.15 } else { 0.0 })
+    Cocoa.set_alpha_value(Cocoa.animator(m.mode_toggle), alpha)
+    Cocoa.end_animation_group(context)
+}
+
+/// Lays the views out again when the window has changed size: the text columns re-centre
+/// and the corner zone follows the corner.
+pub fn MarkdownView.fit(mut m: MarkdownView) needs { Cocoa } {
+    let now = Cocoa.bounds(m.view).size
+    if now == m.laid_out { return }
+    m.laid_out = now
+    if m.source is .Some(v) { v.layout_column() }
+    if m.plain is .Some(v) { v.layout_column() }
+    m.update()
+    m.track_corner()
+}
+
+// MARK: Reading
+
+pub fn MarkdownView.scroll_by(m: MarkdownView, command: ScrollCommand) needs { Cocoa } {
+    match m.kind() {
+        .Rendered => if m.rendered is .Some(v) { v.scroll_by(command) }
+        .Source => if m.source is .Some(v) { v.scroll_by(command) }
+        .Plain => if m.plain is .Some(v) { v.scroll_by(command) }
+    }
+}
+
+priv fn MarkdownView.scroll_kind_to_top(m: MarkdownView, kind: Kind) needs { Cocoa } {
+    match kind {
+        .Rendered => if m.rendered is .Some(v) { v.scroll_to_top() }
+        .Source => if m.source is .Some(v) { v.scroll_to_top() }
+        .Plain => if m.plain is .Some(v) { v.scroll_to_top() }
+    }
+}
+
+pub fn MarkdownView.scroll_to_top(m: MarkdownView) needs { Cocoa } {
+    m.scroll_kind_to_top(.Rendered)
+    m.scroll_kind_to_top(.Source)
+    m.scroll_kind_to_top(.Plain)
+}
+
+/// Sets the body text in `font` in every view built so far.
+pub fn MarkdownView.set_font(mut m: MarkdownView, font: Obj) needs { Cocoa } {
+    Cocoa.release(m.font)
+    m.font = Cocoa.retain(font)
+    if m.rendered is .Some(v) { v.set_font(font) }
+    if m.source is .Some(v) {
+        let changed = v
+        changed.set_font(m.text, font)
+        m.source = .Some(changed)
+    }
+    if m.plain is .Some(v) {
+        let changed = v
+        changed.set_font(m.text, font)
+        m.plain = .Some(changed)
+    }
+}
+
+/// Releases what the document holds once its view has left the window.
+pub fn MarkdownView.close(m: MarkdownView) needs { Cocoa } {
+    if m.corner_tracking is .Some(area) { Cocoa.release(area) }
+    Cocoa.release(m.font)
+    Cocoa.release(m.view)
+}
